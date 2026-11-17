@@ -269,7 +269,9 @@ internal static class LiquidGlass
         var lightAlpha = LightHaze(tone, Ink(under), IsClear(frost) ? 0.0 : LightFloor(frost));
         var forLight = under.WithAlpha((byte)Math.Round(255 * lightAlpha));
         if (darkText <= 0.001f) return forLight;
-        var forDark = SKColors.White.WithAlpha((byte)Math.Round(255 * DarkHaze(tone, IsClear(frost) ? 0.0 : DarkFloor(frost))));
+        // Light mode never adds a white wash: the glass stays fully transparent and the frosted look
+        // comes from the blur alone, so it scales with the blur %. No white box over a light page.
+        var forDark = SKColors.Transparent;
         return Theme.Glide(forLight, forDark, darkText);
     }
 
@@ -361,13 +363,15 @@ internal static class LiquidGlass
             }
 
             // A soft sheen from the top edge and a faint bright inner edge: the pane reads as a lit
-            // piece of glass even over a dark or flat background, where refraction alone shows little.
+            // piece of glass over a dark or flat background. Faded out entirely over a light background
+            // (lit -> 0 as the text turns dark), so light mode never gets a white highlight either.
+            var lit = Math.Clamp(1f - darkText, 0f, 1f);
             using (var sheen = new SKPaint
                    {
                        IsAntialias = true,
                        Shader = SKShader.CreateLinearGradient(
                            new SKPoint(rect.MidX, rect.Top), new SKPoint(rect.MidX, rect.Top + rect.Height * 0.45f),
-                           [SKColors.White.WithAlpha((byte)(20 + 20 * bright)), SKColors.White.WithAlpha(0)],
+                           [SKColors.White.WithAlpha((byte)(28 * lit)), SKColors.White.WithAlpha(0)],
                            SKShaderTileMode.Clamp),
                    })
                 canvas.DrawRect(rect, sheen);
@@ -376,7 +380,7 @@ internal static class LiquidGlass
                        IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f,
                        Shader = SKShader.CreateLinearGradient(
                            new SKPoint(rect.MidX, rect.Top), new SKPoint(rect.MidX, rect.Top + rect.Height * 0.6f),
-                           [SKColors.White.WithAlpha((byte)(60 + 30 * bright)), SKColors.White.WithAlpha(12)],
+                           [SKColors.White.WithAlpha((byte)(64 * lit)), SKColors.White.WithAlpha((byte)(12 * lit))],
                            SKShaderTileMode.Clamp),
                    })
             {
