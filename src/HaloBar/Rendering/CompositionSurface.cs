@@ -213,14 +213,31 @@ internal sealed class CompositionSurface : IDisposable
     public void Resize(int width, int height)
     {
         if (width == Width && height == Height) return;
+        var (oldWidth, oldHeight) = (Width, Height);
         Width = Math.Max(1, width);
         Height = Math.Max(1, height);
         if (_gpu != null)
         {
             WaitForGpu();
+            // The swap chain can only resize once nothing holds its buffers: Skia may still keep the
+            // last frame's, so let it finish and let go first.
+            _frame?.Dispose();
+            _frame = null;
+            _frameTarget?.Dispose();
+            _frameTarget = null;
+            _gpu.Context.Flush();
+            _gpu.Context.Submit(true);
+            _gpu.Context.PurgeUnlockedResources(false);
             ReleaseBuffers();
         }
-        _swapChain.ResizeBuffers(Buffers, (uint)Width, (uint)Height, Format.B8G8R8A8_UNorm, SwapChainFlags.None).CheckError();
+        var result = _swapChain.ResizeBuffers(Buffers, (uint)Width, (uint)Height, Format.B8G8R8A8_UNorm, SwapChainFlags.None);
+        if (result.Failure)
+        {
+            // Still refused: keep the old size and buffers so the window goes on drawing.
+            (Width, Height) = (oldWidth, oldHeight);
+            if (_gpu != null) GetBuffers();
+            result.CheckError();
+        }
         Bitmap.Dispose();
         Bitmap = NewBitmap();
         if (_gpu != null) GetBuffers();

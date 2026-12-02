@@ -20,6 +20,7 @@ small tools live one hover away.
 - [The pill](#the-pill)
 - [Panels](#panels)
 - [Home tiles and desktop widgets](#home-tiles-and-desktop-widgets)
+- [Skins and suites](#skins-and-suites)
 - [Web windows](#web-windows)
 - [Screen tools](#screen-tools)
 - [Controls, profiles and layouts](#controls-profiles-and-layouts)
@@ -112,9 +113,27 @@ Hover the pill (or press `Ctrl+Alt+I`) and it opens into a card with tabs:
 | Next meeting (calendar link) | Screen time (today and this week) | Git repositories, Docker |
 | Photos slideshow | Stocks & crypto ticker, with price alerts | |
 
-**On Home:** open the island's Home tab and press **Edit**. With **Island** selected, click a tile to
-add it, again to make it wide, again to remove it. Tiles fill pages of four; the dots under them
-switch pages (and the mouse wheel scrolls through them).
+Tiles fill Home pages of four (a wide tile takes two); the dots under them switch pages, and the
+mouse wheel scrolls through them.
+
+### The Widgets window
+
+![The Widgets window on the Studio suite](docs/screens/widgets-window.png)
+
+Everything that goes on the island or the desktop is chosen in one window, like Settings: the tray
+menu's **Widgets…**, a widget's right-click menu, Home's **Edit** button or **Browse widgets…** on the
+island all open it.
+
+- **On island:** the Home tiles in order, with the page each lands on, arrows to reorder, a **Wide**
+  switch and **Remove**, plus the options those tiles use (°C/°F, weather look, focus lengths, break
+  reminder).
+- **On desktop:** every widget on the desktop with its suite, a **Locked** switch, a **Wide** switch for
+  tiles and **Remove**; **Lock all widgets** at the top.
+- **Suites:** one page per suite, each widget a card with a live preview, the suite it belongs to, what
+  it shows and **Add to desktop**. Suites can be shared from here as one `.hbskin` file.
+- **HaloBar tiles:** the built-in tiles, each with **+ Island** and **+ Desktop**.
+- **Make your own:** start a new suite from a copy of one, open the guide, find your suites.
+- **Search** across every suite and tile from the sidebar.
 
 ### Desktop widgets
 
@@ -123,23 +142,59 @@ switch pages (and the mouse wheel scrolls through them).
 Any tile can also live on the desktop as a small glass card — a clock, the weather, the focus timer,
 your to-do list, the calculator or translator ready to type into, CPU and memory, a photo frame.
 
-- **Add one:** Home › **Edit** › **Desktop**, then click a tile to pin it to the desktop, again to make
-  it wide, again to unpin it. A new widget takes a free spot in tidy columns, so it never lands on
-  top of another one.
+- **Add one:** in the [Widgets window](#the-widgets-window), press **+ Desktop** on a tile or **Add to
+  desktop** on a skin. A new widget takes a free spot that fits its size, so it never lands on top of
+  another one.
 - **Move it:** drag it anywhere, on any monitor; the place is remembered. A widget left off-screen
   (after a monitor is unplugged, say) is brought back into view.
-- **Right-click it** for **Make wide / Make narrow** and **Remove from desktop**.
+- **Lock it:** right-click › **Lock position** (or **Lock all widgets**). A locked widget can't be
+  dragged — a small padlock shows if you try — but its buttons still work.
+- **Right-click it** for **Bigger / Smaller**, see-through, **Make wide / Make narrow** (tiles),
+  **Fit screen width / Wider / Narrower** (visualizers), **Widgets…** and **Remove from desktop**.
 - **Use it:** widgets are live, not pictures. Buttons work (start the timer, tick off a to-do), and
   text boxes take normal typing — selection, Ctrl+A/C/X/V/Z, word-by-word with Ctrl.
-- **Where they sit:** just above the wallpaper and below your apps. They stay visible after
-  **Win+D** (Show desktop), never cover the window you're working in, and come back as soon as the
-  desktop is in front.
+- **Where they sit:** right above the wallpaper and below every app; they're never made
+  always-on-top, so they can't float over the window you're working in. **Win+D** (Show desktop)
+  raises the desktop and they rise with it.
 - **Look:** glass cards with Windows' live blur behind, tinted in the island's surface colour, with a
   sheen across the top and a soft rim. When the text colour is dark, the cards turn light so it stays
   readable.
 - **Light on the PC:** a widget hidden behind windows isn't redrawn, and only a few redraw in any one
-  frame.
+  frame. Visualizers keep their own pace (up to 60 fps) and pause when covered.
 - **Profiles** (Work, Gaming, Night) remember which widgets are on the desktop and where.
+
+---
+
+## Skins and suites
+
+Desktop widgets can also come from **skins**: text files that say what to measure and how to draw it,
+grouped in **suites** that share colours and fonts. Edit a skin in Notepad and the widget updates as
+you save. The full reference is in [docs/skins.md](docs/skins.md).
+
+![Studio · Spectrum stretched across the screen](docs/screens/spectrum.png)
+
+**Built-in suites** (original designs, fonts that come with Windows):
+
+| Suite | Look | Widgets |
+|---|---|---|
+| **Aurora** | Soft two-colour gradients, Segoe UI Variable | Date, Clock, System rings, Music (album art, play controls), Weather, Colours (recolour the suite) |
+| **Mono** | Wide-spaced capitals in Bahnschrift, one accent colour | Day, Time, Stats, Music, Weather |
+| **Studio** | Standalone pieces | Analog clock, the time in Words, Month calendar, Spectrum visualizer, Network graph, Battery ring |
+
+- **Measures:** time and date, weather (HaloBar's forecast), what's playing, CPU, GPU, RAM, disk,
+  network, battery, volume, temperatures, a month calendar, and the PC's sound as levels and bands.
+- **Meters:** text with any font, letter spacing and gradients; shapes and paths; images with rounded
+  corners; rings, bars and graphs; vector weather icons; clock hands.
+- **Actions:** clicks and conditions can play/pause or skip music, change the volume, open links, show
+  and hide parts, change options and variables, save settings.
+- **Lua scripts** for what formulas can't do, run in a sandbox (no files, no programs).
+- **Visualizers:** the sound playing is analysed live (WASAPI loopback, FFT, log bands with automatic
+  gain), stepped on their own thread at their own pace and drawn at up to 60 fps. Right-click one to
+  fit it to the screen's width.
+- **Share and install:** a suite is a folder; **Share as file** packs it into one `.hbskin`, and dropping
+  a `.hbskin` (or a `.rmskin` package you have the right to use) into `%AppData%\HaloBar\Skins` installs
+  it as a suite.
+- **Make your own:** Widgets › **Make your own** › **Start a new suite** copies one to change.
 
 ---
 
@@ -352,10 +407,14 @@ src/HaloBar
 ├─ Services/         media, audio, mic, brightness, power, Bluetooth, Wi-Fi, privacy, weather,
 │                    stats, health, timer, reminders, calendar, lyrics, shelf, downloads,
 │                    ticker, OBS, agents, launcher, profiles, layouts, recorder, OCR/QR, local API
-└─ UI/               IslandView (states, shape, tabs), Ui (drawing and hits), panels, tiles,
-                     desktop widgets, Settings window, theme, icons, languages
+├─ UI/               IslandView (states, shape, tabs), Ui (drawing and hits), panels, tiles,
+│  │                 desktop widgets, Settings and Widgets windows, theme, icons, languages
+│  └─ Skins/         the skin engine: measures, meters, formulas, actions, Lua, audio analysis,
+│                    suites and packages
+└─ Skins/            the built-in suites (Aurora, Mono, Studio), installed on first run
 tests/HaloBar.Tests  parsers and logic: reminders, ICS, lyrics, chat, palette, agents, profiles,
-                     focus blocking, OCR and QR, layouts, battery report
+                     focus blocking, OCR and QR, layouts, battery report, the skin engine and every
+                     built-in skin, widget locking, surface resizing
 ```
 
 - Each island is a click-through `WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP` popup.

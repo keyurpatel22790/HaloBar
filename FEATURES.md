@@ -110,3 +110,18 @@ Legend: ✅ done and checked · ☑️ done, not yet checked on real hardware or
 | Twitch live chat panel and pop-ups | ☑️ (parser tested) |
 | YouTube live chat | ⬜ |
 | Web panel (pinned sites, YouTube Music, WebView2) | ⬜ |
+
+## Widgets, skins and visualizers (beyond NotchPixel)
+| Feature | Status |
+|---|---|
+| Widgets window: island Home tiles and desktop widgets managed in one place, live previews, search | ✅ |
+| Lock widget position (per widget, lock all), padlock hint on a blocked drag | ✅ (tested) |
+| Widgets stay just above the desktop, never always-on-top; rise with Win+D | ✅ (Win+D not yet checked by hand) |
+| Skin engine: measures, meters, formulas, MeterStyles, relative positions, actions, conditions | ✅ (tested) |
+| Built-in suites: Aurora, Mono, Studio (18 widgets, Windows fonts only) | ✅ (each rendered in tests) |
+| Suites as folders; share as `.hbskin`, install by dropping into Skins | ✅ |
+| `.rmskin` packages (the user's own) install as suites; plugin DLLs and programs never run | ✅ |
+| Lua scripts in a sandbox (MoonSharp), fast string.format | ✅ (tested) |
+| Live audio analysis for visualizers (loopback, FFT, log bands, auto gain) | ✅ (tested with synthetic audio) |
+| Visualizers on their own thread, up to 60 fps, adjustable width up to the screen | ✅ |
+| Spectrum visualizer (48 bars, rise and ease, neighbour blending, tapered ends) | ✅ |

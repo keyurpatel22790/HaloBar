@@ -14,7 +14,7 @@ namespace HaloBar.UI;
 /// rows (<see cref="SettingsPanel.Sections"/>), so both always agree. Drawn with the island's
 /// colours and fonts through the same Skia and composition path. Window thread only.
 /// </summary>
-internal sealed class SettingsWindow : NativeWindow
+internal sealed partial class SettingsWindow : NativeWindow
 {
     private const float Sidebar = 232, RowHeight = 58, MinWidth = 760, MinHeight = 520;
 
@@ -68,15 +68,17 @@ internal sealed class SettingsWindow : NativeWindow
     public SKBitmap? Picture => _surface.Captured;
     public void CaptureNextFrame() => _surface.CaptureNext = true;
 
-    public SettingsWindow(Hub hub, GraphicsDevice gfx, Action applyLayout)
+    /// <param name="widgets">The Widgets window instead: the same glass frame, with the widget gallery as its pages.</param>
+    public SettingsWindow(Hub hub, GraphicsDevice gfx, Action applyLayout, bool widgets = false)
         : base("HaloBar.Settings", WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW)
     {
         _hub = hub;
         _gfx = gfx;
+        _widgetMode = widgets;
         _options = new SettingsPanel(hub, applyLayout);
         _ui = new Ui(hub.Theme, Focus, () => _focused);
-        _search = new TextField("Search settings", _ => { });
-        SetWindowTextW(Handle, "HaloBar Settings");
+        _search = new TextField(widgets ? "Search widgets" : "Search settings", _ => { });
+        SetWindowTextW(Handle, widgets ? "HaloBar Widgets" : "HaloBar Settings");
         var dark = 1;
         DwmSetWindowAttribute(Handle, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, ref dark, sizeof(int));
         // Glass: what's behind the window, blurred live by Windows' compositor (a host-backdrop
@@ -96,10 +98,10 @@ internal sealed class SettingsWindow : NativeWindow
         else _around = new ScreenCopyBackdrop(openMs: 300, smallMs: 300);
         FirstGuess();
 
-        // Centred on the main screen, 920×660 DIPs.
+        // Centred on the main screen, 920×660 DIPs (the widget gallery a little bigger).
         var primary = Monitors.All().FirstOrDefault(m => m.IsPrimary) ?? Monitors.All()[0];
         var s = primary.Scale;
-        int w = (int)(920 * s), h = (int)(660 * s);
+        int w = (int)((widgets ? 1060 : 920) * s), h = (int)((widgets ? 720 : 660) * s);
         var b = primary.Bounds;
         SetWindowPos(Handle, IntPtr.Zero, b.Left + (b.Width - w) / 2, b.Top + (b.Height - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         GetClientRect(Handle, out var client);
@@ -111,7 +113,12 @@ internal sealed class SettingsWindow : NativeWindow
     /// <summary>Shows the window on <paramref name="page"/> (a page or section name), or where it was.</summary>
     public void Open(string? page = null)
     {
-        if (page != null)
+        if (page != null && _widgetMode)
+        {
+            var i = PageNames.ToList().FindIndex(p => p.Equals(page, StringComparison.OrdinalIgnoreCase));
+            if (i >= 0) ShowPage(i);
+        }
+        else if (page != null)
         {
             var i = Array.FindIndex(Pages, p => p.Page.Equals(page, StringComparison.OrdinalIgnoreCase)
                                                 || p.Sections.Any(sec => sec.Equals(page, StringComparison.OrdinalIgnoreCase)));
@@ -290,17 +297,25 @@ internal sealed class SettingsWindow : NativeWindow
         var theme = _hub.Theme;
         Pane(r, 16, raised: true);
         _ui.Text("HaloBar", r.Left + 22, 40, r.Width - 40, 18, Theme.Weight.Bold);
-        _ui.Text("Settings", r.Left + 22, 58, r.Width - 40, 11.5f, Theme.Weight.Regular, theme.Dim);
+        _ui.Text(_widgetMode ? "Widgets" : "Settings", r.Left + 22, 58, r.Width - 40, 11.5f, Theme.Weight.Regular, theme.Dim);
         _ui.Field(_search, new SKRect(r.Left + 14, 74, r.Right - 14, 104), 12.5f);
         var y = 122f;
-        for (var i = 0; i < Pages.Length; i++)
+        var names = PageNames;
+        if (_page >= names.Count) _page = 0;
+        for (var i = 0; i < names.Count; i++)
         {
+            // The widget gallery groups its pages under small headings.
+            if (_widgetMode && WidgetHeading(i) is { } heading)
+            {
+                _ui.Text(heading, r.Left + 24, y + 16, r.Width - 40, 10, Theme.Weight.SemiBold, theme.Accent);
+                y += 24;
+            }
             var item = new SKRect(r.Left + 10, y, r.Right - 10, y + 34);
             var selected = i == _page && _search.Text.Length == 0;
             if (selected) _ui.Fill(item, 9, theme.Accent.WithAlpha(60));
             else if (_ui.Hovering(item)) _ui.Fill(item, 9, theme.Overlay(16));
             if (selected) _ui.Fill(new SKRect(item.Left, item.Top + 9, item.Left + 3, item.Bottom - 9), 1.5f, theme.Accent);
-            _ui.Text(Pages[i].Page, item.Left + 14, item.MidY + 4.5f, item.Width - 24, 13, selected ? Theme.Weight.SemiBold : Theme.Weight.Regular,
+            _ui.Text(names[i], item.Left + 14, item.MidY + 4.5f, item.Width - 24, 13, selected ? Theme.Weight.SemiBold : Theme.Weight.Regular,
                 selected ? theme.Text : theme.Dim);
             var chosen = i;
             _ui.Hit(item, () => ShowPage(chosen));
@@ -310,6 +325,11 @@ internal sealed class SettingsWindow : NativeWindow
 
     private void DrawContent(SKRect r)
     {
+        if (_widgetMode)
+        {
+            DrawWidgets(r);
+            return;
+        }
         var theme = _hub.Theme;
         var query = _search.Text.Trim();
         var title = query.Length > 0 ? $"Results for “{query}”" : Pages[_page].Page;

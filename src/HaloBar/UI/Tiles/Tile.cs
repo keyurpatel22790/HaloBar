@@ -21,6 +21,13 @@ internal abstract class Tile(Hub hub)
     /// <summary>How soon the tile wants a redraw while shown, in seconds.</summary>
     public virtual double FrameInterval => 1;
 
+    /// <summary>A fixed desktop-widget size in DIPs (skins set their own), or null for the standard tile size.</summary>
+    public virtual SKSize? Fixed => null;
+    /// <summary>Whether the desktop widget draws the standard glass card behind it (skins paint their own look).</summary>
+    public virtual bool Card => true;
+    /// <summary>Whether the widget window has Windows' acrylic blur behind it (off for a fully transparent skin).</summary>
+    public virtual bool Backdrop => Card;
+
     /// <summary>Set when something arrived (a web answer) that should show now, not at the next tick.</summary>
     public bool Fresh { get; set; }
     protected void Changed() => Fresh = true;
@@ -66,6 +73,7 @@ internal static class TileCatalogue
         new DateTile(hub), new WeatherTile(hub), new AirSunTile(hub), new StatsTile(hub), new TimerTile(hub),
         new ClockTile(hub), new TodoTile(hub), new BatteryTile(hub), new BatteryHealthTile(hub), new NextUpTile(hub), new MonthTile(hub),
         new ScreenTimeTile(hub), new DiskTile(hub), new NetworkTile(hub), new SystemTile(hub),
+        new MonitorTile(hub), new NetGraphTile(hub),
         new NoteTile(hub), new CountdownTile(hub), new CounterTile(hub), new StopwatchTile(hub),
         new CalculatorTile(hub), new ConverterTile(hub), new TranslateTile(hub), new DictionaryTile(hub),
         new CurrencyTile(hub), new PasswordTile(hub), new EmojiTile(hub), new TickerTile(hub), new GitTile(hub), new DockerTile(hub), new PhotosTile(hub),

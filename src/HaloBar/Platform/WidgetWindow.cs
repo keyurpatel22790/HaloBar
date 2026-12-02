@@ -12,7 +12,7 @@ internal sealed class WidgetWindow : NativeWindow
 {
     private const int ExStyle = WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
     private const int DragThreshold = 4;
-    private bool _typing, _pressed, _dragging, _overDesktop;
+    private bool _typing, _pressed, _dragging, _blocked;
     private POINT _pressAt;
     private RECT _startRect;
 
@@ -21,6 +21,10 @@ internal sealed class WidgetWindow : NativeWindow
     /// <summary>The window was dragged to a new top-left, in screen pixels.</summary>
     public event Action<int, int>? Moved;
     public event Action? RightClicked;
+    /// <summary>A drag was tried while the widget is locked in place.</summary>
+    public event Action? DragBlocked;
+    /// <summary>Whether the widget is locked in place (asked when a drag starts).</summary>
+    public Func<bool>? IsLocked;
     public event Action<char>? CharTyped;
     public event Action<int>? KeyPressed;
     public event Action? FocusLost;
@@ -78,27 +82,56 @@ internal sealed class WidgetWindow : NativeWindow
     }
 
     /// <summary>
-    /// While the desktop itself is in front (Win+D, "Show desktop"), Windows would cover the
-    /// widgets with it; lift them above until another app comes to the front.
+    /// The desktop window the widgets sit right above: the highest visible desktop layer (Progman, or
+    /// a WorkerW) covering the main screen. Normally that's the bottom of the stack, so widgets stay
+    /// under every app; "Show desktop" (Win+D) raises it over the apps, and the widgets rise with it.
+    /// Nothing is ever made always-on-top, so a widget can't end up floating over an app.
     /// </summary>
-    public void OverDesktop(bool on)
+    public static IntPtr DesktopAnchor()
     {
-        // Compare with the window's real state too, so a lift that was never undone gets undone.
-        var topmost = ((long)GetWindowLongPtrW(Handle, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-        if (on == _overDesktop && on == topmost) return;
-        if (AlwaysOnTop) return;
-        if (on)
+        var screenW = GetSystemMetrics(0);
+        var screenH = GetSystemMetrics(1);
+        var name = new char[32];
+        for (var h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, GW_HWNDNEXT))
         {
-            _overDesktop = true;
-            ShowWindow(Handle, 4 /* SW_SHOWNOACTIVATE */);
-            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if (!IsWindowVisible(h)) continue;
+            var length = GetClassNameW(h, name, name.Length);
+            var cls = new string(name, 0, Math.Max(0, length));
+            if (cls is not ("Progman" or "WorkerW")) continue;
+            GetWindowRect(h, out var r);
+            if (r.Right - r.Left >= screenW && r.Bottom - r.Top >= screenH) return h;
         }
-        else
-        {
+        return FindWindowW("Progman", null);
+    }
+
+    private static IntPtr _anchor;
+
+    /// <summary>Puts the widget right above the desktop layer (with the other widgets), if it isn't already.</summary>
+    public void Settle(IntPtr anchor)
+    {
+        if (AlwaysOnTop || anchor == IntPtr.Zero) return;
+        _anchor = anchor;
+        // A lift from an older HaloBar (always on top) is undone first.
+        if (((long)GetWindowLongPtrW(Handle, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
             SetWindowPos(Handle, new IntPtr(-2) /* HWND_NOTOPMOST */, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            _overDesktop = false;
-            SetWindowPos(Handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // Already in the run of widgets straight above the desktop: leave the stack alone.
+        var name = new char[32];
+        for (var h = GetWindow(anchor, GW_HWNDPREV); h != IntPtr.Zero; h = GetWindow(h, GW_HWNDPREV))
+        {
+            if (h == Handle) return;
+            var length = GetClassNameW(h, name, name.Length);
+            if (new string(name, 0, Math.Max(0, length)) != "HaloBar.Widget") break;
         }
+        SetWindowPos(Handle, InsertAbove(anchor), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+
+    /// <summary>The "insert after" that lands a window directly above <paramref name="anchor"/>.</summary>
+    private static IntPtr InsertAbove(IntPtr anchor)
+    {
+        var above = GetWindow(anchor, GW_HWNDPREV);
+        // Nothing above, or only always-on-top windows (the taskbar): the top of the ordinary windows.
+        if (above == IntPtr.Zero || ((long)GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) return IntPtr.Zero /* HWND_TOP */;
+        return above;
     }
 
     /// <summary>Stays above other windows (the chat overlay) instead of on the desktop.</summary>
@@ -129,17 +162,17 @@ internal sealed class WidgetWindow : NativeWindow
     {
         switch (msg)
         {
-            case WM_WINDOWPOSCHANGING when !_overDesktop && !AlwaysOnTop:
-                // Whatever else changes, stay under every other window, just above the desktop.
+            case WM_WINDOWPOSCHANGING when !AlwaysOnTop:
+                // Whatever else changes, stay under every app window, just above the desktop layer.
                 // Not HWND_BOTTOM: that is under the desktop too, and a widget that was clicked or
                 // typed into (Windows restacks it then) would vanish behind it.
                 var pos = Marshal.PtrToStructure<WINDOWPOS>(lParam);
-                var desktop = FindWindowW("Progman", null);
+                var desktop = _anchor != IntPtr.Zero && IsWindow(_anchor) ? _anchor : DesktopAnchor();
                 var above = desktop == IntPtr.Zero ? IntPtr.Zero : GetWindow(desktop, GW_HWNDPREV);
-                if (above == Handle) pos.flags |= SWP_NOZORDER; // already right above it
+                if (above == Handle || (pos.flags & SWP_NOZORDER) != 0 && IsWidgetRunAbove(desktop)) pos.flags |= SWP_NOZORDER; // already right above it
                 else
                 {
-                    pos.hwndInsertAfter = above != IntPtr.Zero ? above : HWND_BOTTOM;
+                    pos.hwndInsertAfter = desktop != IntPtr.Zero ? InsertAbove(desktop) : HWND_BOTTOM;
                     pos.flags &= ~SWP_NOZORDER;
                 }
                 Marshal.StructureToPtr(pos, lParam, false);
@@ -149,13 +182,23 @@ internal sealed class WidgetWindow : NativeWindow
             case WM_LBUTTONDOWN:
                 _pressed = true;
                 _dragging = false;
-                GetCursorPos(out _pressAt);
+                _blocked = false;
+                _pressAt = ScreenPoint(lParam);
                 _startRect = Rect;
                 SetCapture(Handle);
                 return IntPtr.Zero;
             case WM_MOUSEMOVE when _pressed:
-                GetCursorPos(out var now);
-                if (!_dragging && Math.Abs(now.X - _pressAt.X) + Math.Abs(now.Y - _pressAt.Y) > DragThreshold) _dragging = true;
+                var now = ScreenPoint(lParam);
+                if (!_dragging && !_blocked && Math.Abs(now.X - _pressAt.X) + Math.Abs(now.Y - _pressAt.Y) > DragThreshold)
+                {
+                    // Locked: the press stays a press, and the widget says why it won't move.
+                    if (IsLocked?.Invoke() == true)
+                    {
+                        _blocked = true;
+                        DragBlocked?.Invoke();
+                    }
+                    else _dragging = true;
+                }
                 // Only the position: sending it to the bottom here dropped it behind the desktop
                 // while the desktop was in front (widgets are lifted above it then).
                 if (_dragging)
@@ -171,8 +214,9 @@ internal sealed class WidgetWindow : NativeWindow
                     var r = Rect;
                     Moved?.Invoke(r.Left, r.Top);
                 }
-                else Clicked?.Invoke(LoWord(lParam), HiWord(lParam));
+                else if (!_blocked) Clicked?.Invoke(LoWord(lParam), HiWord(lParam));
                 _dragging = false;
+                _blocked = false;
                 return IntPtr.Zero;
             case WM_RBUTTONUP:
                 RightClicked?.Invoke();
@@ -208,6 +252,33 @@ internal sealed class WidgetWindow : NativeWindow
     private const uint WM_WINDOWPOSCHANGING = 0x46, SWP_NOZORDER = 0x4;
     private static readonly IntPtr HWND_BOTTOM = new(1);
 
+    /// <summary>The pointer in screen pixels, from a mouse message (its position is relative to this window).</summary>
+    private POINT ScreenPoint(IntPtr lParam)
+    {
+        var p = new POINT { X = LoWord(lParam), Y = HiWord(lParam) };
+        ClientToScreen(Handle, ref p);
+        return p;
+    }
+
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT p);
+    [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    private const uint GW_HWNDNEXT = 2;
+
+    /// <summary>This widget is in the run of widgets directly above the desktop layer.</summary>
+    private bool IsWidgetRunAbove(IntPtr desktop)
+    {
+        var name = new char[32];
+        for (var h = GetWindow(desktop, GW_HWNDPREV); h != IntPtr.Zero; h = GetWindow(h, GW_HWNDPREV))
+        {
+            if (h == Handle) return true;
+            var length = GetClassNameW(h, name, name.Length);
+            if (new string(name, 0, Math.Max(0, length)) != "HaloBar.Widget") return false;
+        }
+        return false;
+    }
     [DllImport("user32.dll")] private static extern IntPtr SetCapture(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT p);

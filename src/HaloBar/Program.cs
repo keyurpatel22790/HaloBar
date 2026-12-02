@@ -549,6 +549,7 @@ internal sealed class IslandApp : IDisposable
         foreach (var w in _widgets) w.ReplaceSurface(_gfx);
         _chatOverlay?.ReplaceSurface(_gfx);
         _settingsWindow?.ReplaceSurface(_gfx);
+        _widgetsWindow?.ReplaceSurface(_gfx);
         _annotate?.ReplaceSurface(_gfx);
         _dirty = true;
     }
@@ -558,11 +559,20 @@ internal sealed class IslandApp : IDisposable
     private readonly List<DesktopWidget> _widgets = [];
     private ChatOverlay? _chatOverlay;
     private SettingsWindow? _settingsWindow;
+    private SettingsWindow? _widgetsWindow;
     private AnnotateWindow? _annotate;
 
     /// <summary>The Settings window, made the first time it's asked for and kept (closing hides it).</summary>
     private void OpenSettingsWindow(string? page)
     {
+        // "widgets" (or "widgets:<page>") opens the Widgets window: the gallery of suites and tiles.
+        if (page != null && page.StartsWith("widgets", StringComparison.OrdinalIgnoreCase))
+        {
+            _widgetsWindow ??= new SettingsWindow(_hub, _gfx, () => _layoutDirty = true, widgets: true);
+            var colon = page.IndexOf(':');
+            _widgetsWindow.Open(colon > 0 ? page[(colon + 1)..] : null);
+            return;
+        }
         _settingsWindow ??= new SettingsWindow(_hub, _gfx, () => _layoutDirty = true);
         _settingsWindow.Open(page);
     }
@@ -585,14 +595,10 @@ internal sealed class IslandApp : IDisposable
             // is still what's showing, so the widgets stay where they are.
             GetWindowThreadProcessId(hwnd, out var process);
             if (process == Environment.ProcessId) return;
-            _desktopInFront = IsDesktop(hwnd);
-            foreach (var w in _widgets) w.Window.OverDesktop(_desktopInFront);
+            SettleWidgets();
         };
         _foregroundHookHandle = SetWinEventHook(3 /* EVENT_SYSTEM_FOREGROUND */, 3, IntPtr.Zero, _foregroundHook, 0, 0, 0 /* WINEVENT_OUTOFCONTEXT */);
     }
-
-    /// <summary>The last window to come forward that wasn't HaloBar's own was the desktop.</summary>
-    private bool _desktopInFront;
 
     /// <summary>
     /// Re-checks which window is in front and puts the widgets right, in case a foreground event
@@ -600,10 +606,9 @@ internal sealed class IslandApp : IDisposable
     /// </summary>
     private void SettleWidgets()
     {
-        var front = GetForegroundWindow();
-        GetWindowThreadProcessId(front, out var process);
-        if (process != Environment.ProcessId) _desktopInFront = IsDesktop(front);
-        foreach (var w in _widgets) w.Window.OverDesktop(_desktopInFront);
+        if (_widgets.Count == 0) return;
+        var anchor = WidgetWindow.DesktopAnchor();
+        foreach (var w in _widgets) w.Window.Settle(anchor);
     }
 
     private static bool IsDesktop(IntPtr hwnd)
@@ -624,8 +629,18 @@ internal sealed class IslandApp : IDisposable
     /// pinned tile, or one left off every screen, goes into the first free spot on the primary
     /// screen: down a column from the top right, then the next column to the left.
     /// </summary>
+    private bool _skinsReady;
     private void SyncWidgets()
     {
+        if (!_skinsReady)
+        {
+            UI.Skins.SkinLibrary.EnsureSamples();
+            // HaloBar's own skin suites, built into the app (new or newer ones are installed).
+            UI.Skins.Engine.RmLibrary.InstallBuiltins();
+            _skinsReady = true;
+        }
+        // A .rmskin dropped into the Skins folder is unpacked (checked every few seconds).
+        UI.Skins.Engine.RmLibrary.ImportPending();
         // The chat overlay comes and goes with its switch in Settings.
         if (_settings.ChatOverlay && _chatOverlay == null) _chatOverlay = new ChatOverlay(_hub, _gfx);
         else if (!_settings.ChatOverlay && _chatOverlay != null)
@@ -655,7 +670,9 @@ internal sealed class IslandApp : IDisposable
         }
         foreach (var place in places.Where(p => _widgets.All(w => w.Place != p)).ToList())
         {
-            var tile = UI.Tiles.TileCatalogue.Create(_hub).FirstOrDefault(t => t.Id == place.Tile);
+            var tile = place.Tile.StartsWith("skin:", StringComparison.OrdinalIgnoreCase)
+                ? UI.Skins.SkinTile.For(_hub, place.Tile["skin:".Length..])
+                : UI.Tiles.TileCatalogue.Create(_hub).FirstOrDefault(t => t.Id == place.Tile);
             if (tile == null)
             {
                 places.Remove(place);
@@ -663,24 +680,26 @@ internal sealed class IslandApp : IDisposable
             }
             if (place.X == 0 && place.Y == 0)
             {
-                (place.X, place.Y) = FreeWidgetSpot(monitors, place.Wide);
+                (place.X, place.Y) = FreeWidgetSpot(monitors, place.Wide, tile.Fixed);
                 _settings.Save();
             }
             var widget = new DesktopWidget(_hub, _gfx, tile, place);
             // Pinned while the desktop is in front: at the bottom it would start out behind it.
-            widget.Window.OverDesktop(_desktopInFront);
+            widget.Window.Settle(WidgetWindow.DesktopAnchor());
             _widgets.Add(widget);
         }
     }
 
     /// <summary>The top-left of the first spot on the primary screen that no widget covers.</summary>
-    private (int X, int Y) FreeWidgetSpot(IReadOnlyList<MonitorInfo> monitors, bool wide)
+    private (int X, int Y) FreeWidgetSpot(IReadOnlyList<MonitorInfo> monitors, bool wide, SKSize? size = null)
     {
         var primary = monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors[0];
         var info = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
         var work = GetMonitorInfoW(primary.Handle, ref info) ? info.rcWork : primary.Bounds;
         var s = primary.Scale;
-        int width = (int)((wide ? DesktopWidget.WideWidth : DesktopWidget.NarrowWidth) * s), height = (int)(DesktopWidget.TileHeight * s);
+        // Skins bring their own size (an imported skin can be far wider than a tile).
+        int width = (int)((size?.Width ?? (wide ? DesktopWidget.WideWidth : DesktopWidget.NarrowWidth)) * s);
+        int height = (int)((size?.Height ?? DesktopWidget.TileHeight) * s);
         int gap = (int)(12 * s), margin = (int)(24 * s), top = work.Top + (int)(60 * s);
         var taken = _widgets.Select(w => w.Window.Rect).Select(r => new SKRectI(r.Left, r.Top, r.Right, r.Bottom)).ToList();
         var column = (int)(DesktopWidget.NarrowWidth * s) + gap;
@@ -885,9 +904,13 @@ internal sealed class IslandApp : IDisposable
                 Log.Write($"Glass {index}: {_screens.ElementAtOrDefault(index)?.GlassInfo ?? "no such screen"}");
                 return;
             }
-            if (panel?.Equals("settings-window", StringComparison.OrdinalIgnoreCase) == true)
+            if (panel?.Equals("settings-window", StringComparison.OrdinalIgnoreCase) == true
+                || panel?.StartsWith("widgets-window", StringComparison.OrdinalIgnoreCase) == true)
             {
-                if (_settingsWindow is { } window)
+                // "widgets-window:Aurora" opens the Widgets window on that page first.
+                if (panel.StartsWith("widgets-window", StringComparison.OrdinalIgnoreCase))
+                    OpenSettingsWindow("widgets" + (panel.IndexOf(':') is var at && at > 0 ? panel[at..] : ""));
+                if ((panel.StartsWith("widgets", StringComparison.OrdinalIgnoreCase) ? _widgetsWindow : _settingsWindow) is { } window)
                 {
                     window.Dirty = true;
                     window.CaptureNextFrame();
@@ -1437,6 +1460,7 @@ internal sealed class IslandApp : IDisposable
         new($"Memory: {MemoryText()}", () => { }, Enabled: false),
         TrayMenuItem.Separator,
         new("Settings…", () => OpenSettingsWindow(null)),
+        new("Widgets…", () => OpenSettingsWindow("widgets")),
         new("Open settings file", () => { _settings.Save(); Open(Path.Combine(AppPaths.Folder, "settings.json")); }),
         new("Open log", () => Open(Log.FilePath)),
         TrayMenuItem.Separator,
@@ -1749,7 +1773,9 @@ internal sealed class IslandApp : IDisposable
             {
                 var w = _widgets[(_nextWidget + i) % _widgets.Count];
                 if (!w.Due(now)) continue;
-                if (!w.Dirty && (budget <= 0 || w.Window.Covered)) continue; // behind windows: drawn once it shows again
+                // Behind windows: drawn once it shows again. While the island animates only real-time
+                // widgets (visualizers) keep going; one that animates with music must not stop for it.
+                if (!w.Dirty && ((budget <= 0 && !w.Realtime) || w.Window.Covered)) continue;
                 lost |= !w.Render(now);
                 rendered = true;
                 budget--;
@@ -1759,6 +1785,11 @@ internal sealed class IslandApp : IDisposable
             if (_settingsWindow is { } settingsWindow && settingsWindow.Due(now))
             {
                 lost |= !settingsWindow.Render(now, Math.Min(0.05, now - settingsWindow.LastFrame));
+                rendered = true;
+            }
+            if (_widgetsWindow is { } widgetsWindow && widgetsWindow.Due(now))
+            {
+                lost |= !widgetsWindow.Render(now, Math.Min(0.05, now - widgetsWindow.LastFrame));
                 rendered = true;
             }
             if (_annotate is { } annotate && annotate.Due(now))
@@ -1812,6 +1843,8 @@ internal sealed class IslandApp : IDisposable
             }
             var elapsed = clock.Elapsed.TotalSeconds;
             var wait = _screens.Count == 0 ? 0.25 : _screens.Min(s => s.Interval - (elapsed - s.LastFrame));
+            // Wake when a desktop widget's next frame is due too, so a 30 fps skin really gets 30.
+            foreach (var w in _widgets) wait = Math.Min(wait, w.TimeToNext(elapsed));
             wait = Math.Clamp(wait, 0.001, 0.033);
             MsgWaitForMultipleObjectsEx(0, IntPtr.Zero, (uint)(wait * 1000), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
@@ -1859,6 +1892,7 @@ internal sealed class IslandApp : IDisposable
         foreach (var w in _widgets) w.Dispose();
         _chatOverlay?.Dispose();
         _settingsWindow?.Dispose();
+        _widgetsWindow?.Dispose();
         _annotate?.Dispose();
         if (_foregroundHookHandle != IntPtr.Zero) UnhookWinEvent(_foregroundHookHandle);
         RemoveClipboardFormatListener(_host.Handle);

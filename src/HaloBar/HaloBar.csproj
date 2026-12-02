@@ -22,10 +22,14 @@
   <ItemGroup>
     <!-- Translations, built in as HaloBar.Languages.<code>.json. -->
     <EmbeddedResource Include="Languages\*.json" LogicalName="HaloBar.Languages.%(Filename).json" />
+    <!-- Built-in skin suites (original designs), installed into %AppData%\HaloBar\Skins\Suites. -->
+    <EmbeddedResource Include="Skins\**\*" LogicalName="HaloBar.Skins/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\docs\skins.md" LogicalName="HaloBar.SkinsGuide.md" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" />
+    <PackageReference Include="MoonSharp" Version="2.0.0" />
     <PackageReference Include="NAudio.Wasapi" Version="3.3.0" />
     <PackageReference Include="QRCoder" Version="1.8.1" />
     <PackageReference Include="SkiaSharp" Version="4.153.1" />

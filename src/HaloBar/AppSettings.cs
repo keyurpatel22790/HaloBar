@@ -376,6 +376,14 @@ internal sealed class DesktopWidgetPlace
     public int X { get; set; }
     public int Y { get; set; }
     public bool Wide { get; set; }
+    /// <summary>Per-widget transparency, 0.3–1 (1 = solid). classic-skin style opacity.</summary>
+    public float Opacity { get; set; } = 1f;
+    /// <summary>Per-widget size multiplier, 0.7–1.8 (1 = default). Free-ish resize in steps.</summary>
+    public float Scale { get; set; } = 1f;
+    /// <summary>Locked in place: dragging doesn't move it (clicks on it still work).</summary>
+    public bool Locked { get; set; }
+    /// <summary>A skin drawn at this width (DIPs) instead of its own: visualizers can span the screen. 0 = its own.</summary>
+    public double SkinWidth { get; set; }
 }
 
 /// <summary>What the island does while an app is in front: "hide", "slim" or "normal".</summary>
