@@ -29,6 +29,9 @@ internal static class RmAudio
     // The loudest band lately, per band layout: levels are measured against it (automatic gain),
     // so the visualizer moves with the beat at any volume, and settles slowly after a loud part.
     private static readonly Dictionary<string, double> Loudest = [];
+    // And each band's own recent peak: every band moves against its own history, so a quiet bass
+    // line rises and falls with its beat as much as loud mids do.
+    private static readonly Dictionary<string, double[]> BandPeaks = [];
 
     /// <summary>Keeps the capture running (or starts it); called by every measure that reads sound.</summary>
     /// <summary>Tests feed sound in directly instead of listening to the speakers.</summary>
@@ -186,16 +189,24 @@ internal static class RmAudio
                     }
                     power = width > 0 ? sum / width : 0;
                 }
-                power *= centre * binHz / 1000;
                 powers[b] = power;
                 loudestNow = Math.Max(loudestNow, powers[b]);
             }
-            // The reference falls about 3 dB a second, and jumps up at once for a louder moment.
+            // The references fall about 2 dB a second and jump up at once for a louder moment.
             var reference = Math.Max(Loudest.GetValueOrDefault(key) * 0.992, loudestNow);
             Loudest[key] = reference;
+            if (!BandPeaks.TryGetValue(key, out var peaks) || peaks.Length != count) BandPeaks[key] = peaks = new double[count];
+            // A band never counts as loud unless it is within 45 dB of the loudest: true silence
+            // stays still instead of being turned up into noise.
+            var floor = reference * Math.Pow(10, -45 / 10.0);
             for (var b = 0; b < count; b++)
             {
-                var db = 10 * Math.Log10(Math.Max(powers[b], 1e-14) / Math.Max(reference, 1e-12));
+                peaks[b] = Math.Max(Math.Max(peaks[b] * 0.992, powers[b]), floor);
+                // Mostly against the band's own peak, a little against the loudest band, so loud
+                // parts of the music still stand out.
+                var own = 10 * Math.Log10(Math.Max(powers[b], 1e-14) / Math.Max(peaks[b], 1e-14));
+                var all = 10 * Math.Log10(Math.Max(powers[b], 1e-14) / Math.Max(reference, 1e-14));
+                var db = 0.75 * own + 0.25 * all;
                 values[b] = reference < 1e-10 ? 0 : (float)Math.Clamp(1 + db / Math.Max(1, sensitivity), 0, 1);
             }
             cached = (_fftAt, values);
