@@ -158,6 +158,7 @@ internal sealed class SkinMeasure
 
     public void Update(Hub hub, DateTime now)
     {
+        hub.Stats.Touch(); // keep CPU, GPU and network sampling while a skin shows them
         var st = hub.Stats.Snapshot;
         switch (Type.ToLowerInvariant())
         {

@@ -12,7 +12,15 @@ internal static class SkinPreview
 
     private static double Wave(double period, double phase = 0) => 0.5 + 0.5 * Math.Sin(Environment.TickCount64 / 1000.0 * 2 * Math.PI / period + phase);
 
-    public static StatsSnapshot Stats(Hub? hub) => hub?.Stats.Snapshot ?? new StatsSnapshot(
+    public static StatsSnapshot Stats(Hub? hub)
+    {
+        if (hub == null) return SampleStats();
+        // CPU, GPU and network are only sampled while something asks for them: a skin showing them counts.
+        hub.Stats.Touch();
+        return hub.Stats.Snapshot;
+    }
+
+    private static StatsSnapshot SampleStats() => new StatsSnapshot(
         (float)(0.28 + 0.18 * Wave(9)), (float)(0.18 + 0.12 * Wave(13, 1)), 0.58f, 9.3, 16,
         900_000 + 600_000 * Wave(7, 2), 120_000 + 80_000 * Wave(5, 3)) { CpuTemp = 54, GpuTemp = 47 };
 
