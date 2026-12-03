@@ -28,6 +28,60 @@ public class SkinEngineFormulaTests
 
     [Fact]
     public void RejectsGarbage() => Assert.False(RmExpr.TryEval("(1 +", out _));
+
+    [Theory]
+    [InlineData("0x1F + 0b11", 34)]
+    [InlineData("1.5e2 / 3", 50)]
+    [InlineData("2e+1 - .5", 19.5)]
+    [InlineData("(6 | 1) + (6 & 3) + (1 << 3) + (16 >> 2)", 21)]
+    [InlineData("5 >= 5 ? (2 <= 1 ? 1 : 2) : 3", 2)]
+    [InlineData("!0 + !(3) + ~0", 0)]
+    [InlineData("Log2(8) + Sqrt(16) + Abs(-2)", 9)]
+    [InlineData("10 / 0 + 7 % 0", 0)]
+    [InlineData("-2 ** 2", -4)]
+    [InlineData("2 ^ 3 ^ 2", 512)]
+    public void EvaluatesTheWholeLanguage(string formula, double expected) =>
+        Assert.Equal(expected, RmExpr.Eval(formula), 6);
+
+    [Theory]
+    [InlineData("1.2.3")]
+    [InlineData("Nope(1)")]
+    [InlineData("2e")]
+    [InlineData("(2)3")]
+    [InlineData("1 ? 2")]
+    public void StillRejectsGarbage(string formula) => Assert.False(RmExpr.TryEval(formula, out _));
+
+    [Fact]
+    public void SameFormulaWithOtherNumbersGivesTheirAnswer()
+    {
+        // Formulas are kept by their shape: each run must use its own numbers.
+        for (var i = 0; i < 50; i++)
+        {
+            var a = i * 0.37;
+            var b = 120 - i;
+            var text = string.Create(CultureInfo.InvariantCulture, $"(130-Max(2,({a}*(0.25*{b} + 0.5*{a})))*120)");
+            var expected = 130 - Math.Max(2, a * (0.25 * b + 0.5 * a)) * 120;
+            Assert.Equal(expected, RmExpr.Eval(text), 6);
+        }
+    }
+
+    [Fact]
+    public void NamesAreLookedUpEachTime()
+    {
+        var value = 1.0;
+        Func<string, double?> ident = n => n == "MeasureX" ? value : null;
+        Assert.Equal(3, RmExpr.Eval("MeasureX + 2", ident), 6);
+        value = 5;
+        Assert.Equal(7, RmExpr.Eval("MeasureX + 2", ident), 6);
+    }
+
+    [Fact]
+    public void RandomStaysRandom()
+    {
+        var seen = new HashSet<double>();
+        for (var i = 0; i < 20; i++) seen.Add(RmSkin.Eval("Random(0, 1000000)", -1));
+        Assert.True(seen.Count > 10, $"only {seen.Count} different values");
+    }
 }
 
 public class SkinEngineTextTests
@@ -104,8 +158,78 @@ public class SkinEngineTextTests
     }
 }
 
+[Collection("Skin audio")]
 public class SkinEngineSkinTests : IDisposable
 {
+    [Fact]
+    public void KnowsWhenAFrameWouldBeTheSame()
+    {
+        var skin = Make("Test\\Same", """
+            [HaloBar]
+            Update=20
+            [MeasureFixed]
+            Measure=Calc
+            Formula=1
+            [MeterText]
+            Meter=String
+            MeasureName=MeasureFixed
+            """);
+        using var theme = new HaloBar.UI.Theme("black", "auto", false);
+        var ui = new HaloBar.UI.Ui(theme, _ => { }, () => null);
+        using var bitmap = new SkiaSharp.SKBitmap(200, 100);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        void Draw()
+        {
+            ui.Begin(canvas, null);
+            skin.Draw(ui, new SkiaSharp.SKRect(0, 0, 200, 100));
+            skin.Dirty = false;
+        }
+        skin.Update(null!);
+        Draw();
+        Draw();
+        Assert.True(skin.Unchanged(), "check 1");
+        // A step that brings the same numbers keeps it the same.
+        Thread.Sleep(30);
+        skin.Update(null!);
+        Assert.True(skin.Unchanged(), "check 2");
+        // An action changes what shows.
+        skin.Bang("[!SetOption MeterText Text \"other\"]", null);
+        skin.Dirty = false;
+        Assert.False(skin.Unchanged());
+        Draw();
+        Assert.True(skin.Unchanged(), "check 3");
+    }
+
+    [Fact]
+    public void AMovingMeasureIsNeverTheSameFrame()
+    {
+        var skin = Make("Test\\Moving", """
+            [HaloBar]
+            Update=20
+            [MeasureCount]
+            Measure=Calc
+            Formula=Counter
+            [MeterText]
+            Meter=String
+            MeasureName=MeasureCount
+            """);
+        using var theme = new HaloBar.UI.Theme("black", "auto", false);
+        var ui = new HaloBar.UI.Ui(theme, _ => { }, () => null);
+        using var bitmap = new SkiaSharp.SKBitmap(200, 100);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        skin.Update(null!);
+        for (var i = 0; i < 2; i++)
+        {
+            ui.Begin(canvas, null);
+            skin.Draw(ui, new SkiaSharp.SKRect(0, 0, 200, 100));
+        }
+        skin.Dirty = false;
+        Assert.True(skin.Unchanged());
+        Thread.Sleep(30);
+        skin.Update(null!);
+        Assert.False(skin.Unchanged());
+    }
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"rm-skins-{Guid.NewGuid():N}");
 
     public void Dispose()

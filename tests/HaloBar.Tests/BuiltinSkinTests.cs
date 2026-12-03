@@ -8,6 +8,7 @@ namespace HaloBar.Tests;
 /// Every built-in suite (src/HaloBar/Skins) loads, sizes itself and draws something, with the sample
 /// data skins get when HaloBar isn't running. Set HALOBAR_SKIN_RENDER to a folder to save the pictures.
 /// </summary>
+[Collection("Skin audio")]
 public class BuiltinSkinTests
 {
     private static string SkinsFolder()

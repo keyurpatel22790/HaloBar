@@ -15,6 +15,11 @@ internal static class SkinFonts
     private static readonly Dictionary<string, SKTypeface?> Cache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, (DateTime Stamp, List<(string Stem, SKTypeface Face)> Faces)> Folders = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> Reported = new(StringComparer.OrdinalIgnoreCase);
+    // Folders are looked at again at most every couple of seconds: Find runs for every text on every
+    // frame, and asking the disk each time cost more than drawing the text.
+    private static readonly Dictionary<string, long> Checked = new(StringComparer.OrdinalIgnoreCase);
+    private const long RecheckMs = 2000;
+    private static readonly object Gate = new();
 
     /// <summary>The typeface for <paramref name="name"/> at <paramref name="weight"/>, or null when it isn't found.</summary>
     public static SKTypeface? Find(string name, Theme.Weight weight) =>
@@ -27,6 +32,11 @@ internal static class SkinFonts
     public static SKTypeface? Find(string name, int weight, bool italic, IReadOnlyList<string>? extra)
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
+        lock (Gate) return FindLocked(name, weight, italic, extra);
+    }
+
+    private static SKTypeface? FindLocked(string name, int weight, bool italic, IReadOnlyList<string>? extra)
+    {
         name = name.Trim();
         var folders = new List<string>();
         if (extra != null) folders.AddRange(extra);
@@ -104,6 +114,9 @@ internal static class SkinFonts
     /// <summary>(Re)reads a fonts folder when a file was added or removed. True when it changed.</summary>
     private static bool Refresh(string folder)
     {
+        var now = Environment.TickCount64;
+        if (Folders.ContainsKey(folder) && Checked.TryGetValue(folder, out var at) && now - at < RecheckMs) return false;
+        Checked[folder] = now;
         var stamp = Directory.Exists(folder) ? Directory.GetLastWriteTimeUtc(folder) : DateTime.MinValue;
         if (Folders.TryGetValue(folder, out var known) && known.Stamp == stamp) return false;
         var faces = new List<(string, SKTypeface)>();

@@ -449,6 +449,15 @@ internal sealed class SkinTile : Tile
     // Up to 60 frames a second for a skin that asks to update that often (a visualizer).
     public override double FrameInterval => Math.Max(1 / 60.0, (Skin?.UpdateMs ?? 1000) / 1000.0);
 
+    public override bool Unchanged()
+    {
+        if (Skin is not RmSkin rm) return false;
+        // Keep it stepping (and its own thread alive) as drawing would; then ask whether anything moved.
+        if (rm.Stretchy) rm.SetWidth(WidthDip);
+        rm.Update(Hub);
+        return rm.Unchanged();
+    }
+
     public override void Draw(Ui ui, SKRect t)
     {
         if (Skin is not { } skin) return;

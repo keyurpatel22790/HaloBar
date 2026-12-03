@@ -34,6 +34,12 @@ internal abstract class Tile(Hub hub)
 
     public abstract void Draw(Ui ui, SKRect r);
 
+    /// <summary>
+    /// True when drawing now would give exactly the last frame again, so the widget can skip it (no
+    /// drawing, nothing sent to the graphics card). Only the tile can know; by default it can't.
+    /// </summary>
+    public virtual bool Unchanged() => false;
+
     // ───────────────────────────── shared helpers ─────────────────────────────
 
     /// <summary>Starts typing into <paramref name="field"/>, pre-filled with <paramref name="text"/>.</summary>

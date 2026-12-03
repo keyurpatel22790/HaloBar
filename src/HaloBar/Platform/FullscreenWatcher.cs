@@ -58,6 +58,36 @@ internal static class FullscreenWatcher
         return new ForegroundInfo(monitor, process, fullscreen, game, maximized);
     }
 
+    // Windows' screenshot overlay (Win+Shift+S, Print Screen): Snipping Tool's on Windows 11, the
+    // older Screen Clipping host before it. Its mode bar sits at the top middle of the screen,
+    // right where the island is.
+    private static readonly string[] CaptureApps = ["SnippingTool", "ScreenClippingHost"];
+    private static IntPtr _captureHwnd;
+    private static bool _captureApp;
+
+    /// <summary>
+    /// Whether Windows' screenshot overlay is up: the window in front is the snipping app's,
+    /// always on top and covering its whole monitor (not Snipping Tool's own editor window).
+    /// Cheap enough for every frame: the process is looked up once per window.
+    /// </summary>
+    public static bool ScreenCapture()
+    {
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        if (fg != _captureHwnd)
+        {
+            _captureHwnd = fg;
+            GetWindowThreadProcessId(fg, out var pid);
+            var process = Path.GetFileNameWithoutExtension(ProcessPath(pid));
+            _captureApp = CaptureApps.Any(a => a.Equals(process, StringComparison.OrdinalIgnoreCase));
+        }
+        if (!_captureApp) return false;
+        const long WS_EX_TOPMOST = 0x8;
+        if (((long)GetWindowLongPtrW(fg, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return false;
+        var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        return GetWindowRect(fg, out var r) && GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), ref info) && CoversMonitor(r, info.rcMonitor);
+    }
+
     /// <summary>Whether the top window on a monitor covers it: maximised (fills the work area) or full screen (the whole monitor). <paramref name="Who"/> is its class name, for the log.</summary>
     internal readonly record struct Cover(bool Fullscreen, bool Maximized, string Who = "");
 

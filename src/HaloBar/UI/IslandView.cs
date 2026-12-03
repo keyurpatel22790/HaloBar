@@ -79,6 +79,11 @@ internal sealed class IslandView
     private SKPoint? _cursor;
 
     public bool Hidden { get; set; }
+    /// <summary>
+    /// Something needs the top of the screen (Windows' screenshot bar): the island closes and fades
+    /// away, and the pointer passing over it doesn't open it.
+    /// </summary>
+    public bool Aside { get; set; }
     /// <summary>A thin line instead of the pill: a maximised window or an app rule asked for it.</summary>
     public bool Slim { get; set; }
     /// <summary>A game is full screen: show the stats strip instead of the island.</summary>
@@ -356,7 +361,7 @@ internal sealed class IslandView
         // A slim line is easy to miss, so it listens over a wider strip along the top edge.
         var zone = SlimNow ? new SKRect(Bounds.Left - 30, 0, Bounds.Right + 30, Bounds.Bottom + 8) : Ui.Inflate(Bounds, 6);
         var over = cursor is { } c && zone.Contains(c);
-        if ((Hidden || (GameStrip && !StripOpens)) && _expanded && !over) Collapse();
+        if ((Hidden || (GameStrip && !StripOpens)) && _expanded && (!over || Aside)) Collapse();
 
         // Hover opens the card; leaving closes it, unless it was opened from the keyboard or tray
         // or a field is being typed into.

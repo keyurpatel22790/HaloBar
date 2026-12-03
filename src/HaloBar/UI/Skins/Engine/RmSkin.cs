@@ -210,13 +210,54 @@ internal sealed class RmSkin : IDesktopSkin
     /// <summary>Replaces section variables: [Measure], [Measure:1], [Measure:%], [Meter:W], [#Var], [\x2B].</summary>
     internal string SectionVars(string s)
     {
-        for (var pass = 0; pass < 3 && s.IndexOf('[') >= 0; pass++)
+        if (s.IndexOf('[') < 0) return s;
+        // Where the section variables sit in a text never changes, only what they stand for: find them
+        // once per text and fill them in on each frame (a visualizer resolves hundreds a frame).
+        var first = FillTemplate(s);
+        if (ReferenceEquals(first, s) || first == s || first.IndexOf('[') < 0) return first;
+        s = first;
+        for (var pass = 1; pass < 3 && s.IndexOf('[') >= 0; pass++)
         {
             var next = SectionVar.Replace(s, m => ResolveSection(m.Groups[1].Value, m.Groups[2].Value) ?? m.Value);
             if (next == s) break;
             s = next;
         }
         return s;
+    }
+
+    private readonly Dictionary<string, (string Literal, string? Prefix, string? Body)[]> _templates = new(StringComparer.Ordinal);
+
+    private string FillTemplate(string s)
+    {
+        (string Literal, string? Prefix, string? Body)[]? parts;
+        lock (_templates)
+        if (!_templates.TryGetValue(s, out parts))
+        {
+            var list = new List<(string, string?, string?)>();
+            var at = 0;
+            foreach (System.Text.RegularExpressions.Match m in SectionVar.Matches(s))
+            {
+                list.Add((s[at..m.Index], m.Groups[1].Value, m.Groups[2].Value));
+                at = m.Index + m.Length;
+            }
+            if (list.Count == 0) parts = [];
+            else
+            {
+                list.Add((s[at..], null, null));
+                parts = [.. list];
+            }
+            if (_templates.Count > 4096) _templates.Clear(); // texts built on the fly (scripts) can't pile up
+            _templates[s] = parts;
+        }
+        if (parts.Length == 0) return s;
+        var sb = new StringBuilder(s.Length + 16);
+        foreach (var (literal, prefix, body) in parts)
+        {
+            sb.Append(literal);
+            if (prefix == null) continue;
+            sb.Append(ResolveSection(prefix, body!) ?? "[" + prefix + body + "]");
+        }
+        return sb.ToString();
     }
 
     private string? ResolveSection(string prefix, string body)
@@ -281,9 +322,14 @@ internal sealed class RmSkin : IDesktopSkin
     private int _version;
     private readonly Dictionary<string, (int Version, string? Value)> _rawCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (int Version, string Value)> _optCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Version, string Value)> _expandCache = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Forgets every resolved option (a variable changed).</summary>
-    private void Forget() => _version++;
+    private void Forget()
+    {
+        _version++;
+        Touch();
+    }
 
     /// <summary>Forgets one option name everywhere (styles pass it on to other sections).</summary>
     private void Forget(string key)
@@ -293,9 +339,11 @@ internal sealed class RmSkin : IDesktopSkin
             Forget(); // a different style changes every option it lends
             return;
         }
+        Touch();
         var suffix = "\n" + key;
         foreach (var k in _rawCache.Keys.Where(k => k.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)).ToList()) _rawCache.Remove(k);
         foreach (var k in _optCache.Keys.Where(k => k.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)).ToList()) _optCache.Remove(k);
+        foreach (var k in _expandCache.Keys.Where(k => k.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)).ToList()) _expandCache.Remove(k);
     }
 
     internal string? Raw(string section, string key)
@@ -340,9 +388,16 @@ internal sealed class RmSkin : IDesktopSkin
         var cacheKey = section + "\n" + key;
         if (_optCache.TryGetValue(cacheKey, out var hit) && hit.Version == _version) return hit.Value;
         var text = key.Equals("Substitute", StringComparison.OrdinalIgnoreCase) ? raw : RmIni.Unquote(raw);
+        if (text.IndexOf('[') >= 0)
+        {
+            // Section variables ([Measure]) change every update, but the #variables# around them only
+            // when a variable does: keep that half, fill in the section variables each time.
+            if (!_expandCache.TryGetValue(cacheKey, out var expanded) || expanded.Version != _version)
+                _expandCache[cacheKey] = expanded = (_version, ExpandVars(text));
+            return SectionVars(expanded.Value);
+        }
         var value = Resolve(text);
-        // Section variables ([Measure]) change every update: only plain options are kept.
-        if (text.IndexOf('[') < 0) _optCache[cacheKey] = (_version, value);
+        _optCache[cacheKey] = (_version, value);
         return value;
     }
 
@@ -359,8 +414,19 @@ internal sealed class RmSkin : IDesktopSkin
         s = s.Trim();
         if (s.Length == 0) return fallback;
         if (RmText.TryNumber(s, out var v)) return v;
-        return RmExpr.TryEval(s, out v) ? v : fallback;
+        // A formula with only numbers in it always comes to the same thing, and most of a skin's
+        // formulas are the same text frame after frame: remember the answers (per thread, no locks).
+        // (Random() is the one function that doesn't: never remembered.)
+        if (s.Contains("random", StringComparison.OrdinalIgnoreCase)) return RmExpr.TryEval(s, out v) ? v : fallback;
+        var known = _evalCache ??= new Dictionary<string, double?>(StringComparer.Ordinal);
+        if (known.TryGetValue(s, out var hit)) return hit ?? fallback;
+        double? result = RmExpr.TryEval(s, out v) ? v : null;
+        if (known.Count > 8192) known.Clear();
+        known[s] = result;
+        return result ?? fallback;
     }
+
+    [ThreadStatic] private static Dictionary<string, double?>? _evalCache;
 
     /// <summary>X/Y with a relative suffix: 5r (from the last meter's position) or 5R (from its far edge).</summary>
     internal (double Value, char Relative) Pos(string section, string key)
@@ -463,7 +529,69 @@ internal sealed class RmSkin : IDesktopSkin
             foreach (var m in Measures) m.Update(hub);
             if (Tick == 1) Bang(Opt(RmSkin.Header, "OnRefreshAction"), null);
             Bang(Opt(RmSkin.Header, "OnUpdateAction"), null);
+            if (MeasuresMoved()) Touch();
         }
+    }
+
+    // ───────────────────────────── knowing when nothing changed ─────────────────────────────
+
+    // Bumped whenever something the skin draws from may have changed: a measure's value or text, an
+    // action, an option or variable. A frame drawn at the same stamp would be the same frame.
+    private long _stamp = 1, _drawnStamp, _drawnAt, _frameStamp;
+    private double[] _seenValues = [];
+    private string?[] _seenText = [];
+
+    private void Touch() => Interlocked.Increment(ref _stamp);
+
+    /// <summary>
+    /// Whether any measure moved since the last time one did. Changes too small to see (a fading
+    /// level creeping towards zero) count once they add up, as they're measured from that time.
+    /// </summary>
+    private bool MeasuresMoved()
+    {
+        var n = Measures.Count;
+        if (_seenValues.Length != n)
+        {
+            _seenValues = new double[n];
+            _seenText = new string?[n];
+            Snapshot();
+            return true;
+        }
+        for (var i = 0; i < n; i++)
+        {
+            var m = Measures[i];
+            var range = Math.Abs(m.Max - m.Min);
+            var tolerance = 1e-4 * (double.IsFinite(range) && range > 0 ? range : 1);
+            if (!(Math.Abs(m.Value - _seenValues[i]) <= tolerance) || !string.Equals(m.Str, _seenText[i], StringComparison.Ordinal))
+            {
+                Snapshot();
+                return true;
+            }
+        }
+        return false;
+
+        void Snapshot()
+        {
+            for (var i = 0; i < n; i++)
+            {
+                _seenValues[i] = Measures[i].Value;
+                _seenText[i] = Measures[i].Str;
+            }
+        }
+    }
+
+    /// <summary>
+    /// True when the last frame drawn is still exactly right: nothing changed since, no action is
+    /// waiting, and it's under a second old (a picture that loads later still shows up).
+    /// </summary>
+    public bool Unchanged() =>
+        !Dirty && _deferred.IsEmpty && Interlocked.Read(ref _stamp) == Interlocked.Read(ref _drawnStamp)
+        && Environment.TickCount64 - Interlocked.Read(ref _drawnAt) < 1000;
+
+    private void Drawn(long stamp)
+    {
+        Interlocked.Exchange(ref _drawnStamp, stamp);
+        Interlocked.Exchange(ref _drawnAt, Environment.TickCount64);
     }
 
     private readonly double _stepMs;
@@ -587,7 +715,11 @@ internal sealed class RmSkin : IDesktopSkin
         _lastDrawn = Environment.TickCount64;
         if (Hub == null || !Background)
         {
-            lock (_sync) Frame(ui, r, ui.Canvas);
+            lock (_sync)
+            {
+                Frame(ui, r, ui.Canvas);
+                Drawn(_frameStamp);
+            }
             return;
         }
         EnsureTicker();
@@ -603,6 +735,7 @@ internal sealed class RmSkin : IDesktopSkin
                 Frame(ui, r, target);
                 _picture?.Dispose();
                 _picture = recorder.EndRecording();
+                Drawn(_frameStamp);
             }
             finally { Monitor.Exit(_sync); }
             if (_picture != null) ui.Canvas.DrawPicture(_picture);
@@ -617,6 +750,8 @@ internal sealed class RmSkin : IDesktopSkin
     {
         Cursor = ui.Cursor is { } c ? new SKPoint(c.X - r.Left, c.Y - r.Top) : null;
         Layout();
+        // Taken after the layout (which may change the skin's size): what the frame is drawn from.
+        _frameStamp = Interlocked.Read(ref _stamp);
         canvas.Save();
         canvas.Translate(r.Left, r.Top);
         var skin = new SKRect(0, 0, Width, Height);
@@ -753,6 +888,7 @@ internal sealed class RmSkin : IDesktopSkin
     internal void Bang(string actions, RmMeter? meter)
     {
         if (string.IsNullOrWhiteSpace(actions)) return;
+        Touch();
         lock (_sync)
         {
             actions = MouseVars(actions, meter);

@@ -224,14 +224,24 @@ internal sealed class DesktopWidget : IDisposable
         return Dirty || now - LastFrame >= interval - 0.004;
     }
 
-    /// <summary>Seconds until this widget's next frame is due (for the main loop's wait).</summary>
     /// <summary>A widget that animates continuously (a visualizer): drawn even while the island animates.</summary>
     public bool Realtime => _tile.FrameInterval <= 0.05;
 
+    /// <summary>Seconds until this widget's next frame is due (for the main loop's wait).</summary>
     public double TimeToNext(double now)
     {
         var interval = _focused != null ? Math.Min(_tile.FrameInterval, 0.25) : _tile.FrameInterval;
         return interval - (now - LastFrame);
+    }
+
+    /// <summary>
+    /// Hidden behind windows, so not drawn: look again in a tenth of a second (or at its own pace,
+    /// if that's sooner). Left due, it kept the main loop waking every millisecond to look.
+    /// </summary>
+    public void Behind(double now)
+    {
+        var interval = _focused != null ? Math.Min(_tile.FrameInterval, 0.25) : _tile.FrameInterval;
+        LastFrame = now - interval + Math.Min(interval, 0.1);
     }
 
     private int _placedW, _placedH;
@@ -331,6 +341,13 @@ internal sealed class DesktopWidget : IDisposable
             }
         }
         else _smallerSince = 0;
+        // Nothing the skin shows has changed since the last frame (a visualizer during silence, a
+        // step that brought the same numbers): keep that frame on screen rather than draw it again.
+        if (!Dirty && _lockHintUntil == 0 && !_failed && WinW <= _placedW && WinH <= _placedH && _tile.Unchanged())
+        {
+            LastFrame = now;
+            return true;
+        }
         var canvas = _surface.BeginFrame();
         canvas.RestoreToCount(1);
         canvas.ResetMatrix();

@@ -140,11 +140,13 @@ internal sealed class CompositionSurface : IDisposable
             Scaling = Scaling.Stretch,
             SwapEffect = SwapEffect.FlipSequential,
             AlphaMode = AlphaMode.Premultiplied,
+            Flags = Flags,
         };
         // On the GPU the swap chain belongs to the D3D12 queue Skia draws with.
         _swapChain = _gpu != null
             ? gfx.Factory.CreateSwapChainForComposition(_gpu.Queue, desc)
             : gfx.Factory.CreateSwapChainForComposition(gfx.Device, desc);
+        StartLatency();
         gfx.Composition.CreateTargetForHwnd(hwnd, true, out _target!).CheckError();
         _visual = gfx.Composition.CreateVisual();
         _visual.SetContent(_swapChain).CheckError();
@@ -164,6 +166,42 @@ internal sealed class CompositionSurface : IDisposable
 
     private const uint Buffers = 3;
 
+    // ───────────────────────────── pacing ─────────────────────────────
+
+    // Every window's swap chain is presented on the same device (one D3D12 queue on the GPU), and
+    // Windows' frame limit was shared between them: with the island and a few widgets drawing, each
+    // present waited up to a whole screen refresh for another window's frame. A waitable swap chain
+    // has a limit of its own: it waits (before drawing, not in Present) only for its own frames.
+    private const SwapChainFlags Flags = SwapChainFlags.FrameLatencyWaitableObject;
+    private IDXGISwapChain2? _swapChain2;
+    private IntPtr _latency;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+
+    private void StartLatency()
+    {
+        try
+        {
+            _swapChain2 = _swapChain.QueryInterface<IDXGISwapChain2>();
+            _swapChain2.MaximumFrameLatency = 2;
+            _latency = _swapChain2.FrameLatencyWaitableObject;
+        }
+        catch (SharpGen.Runtime.SharpGenException ex)
+        {
+            Log.Write($"Graphics: no waitable swap chain ({ex.Message})");
+            _swapChain2?.Dispose();
+            _swapChain2 = null;
+            _latency = IntPtr.Zero;
+        }
+    }
+
+    /// <summary>Waits until this window may queue another frame (at once, unless its own frames are behind).</summary>
+    private void WaitForTurn()
+    {
+        if (_latency != IntPtr.Zero) WaitForSingleObject(_latency, 100);
+    }
+
     // ───────────────────────────── frames ─────────────────────────────
 
     private SKCanvas? _cpuCanvas;
@@ -182,6 +220,7 @@ internal sealed class CompositionSurface : IDisposable
             _captureCanvas = new SKCanvas(_capture);
             return _captureCanvas;
         }
+        WaitForTurn();
         if (_gpu != null) return BeginGpuFrame();
         if (!ReferenceEquals(_cpuCanvasBitmap, Bitmap))
         {
@@ -230,7 +269,7 @@ internal sealed class CompositionSurface : IDisposable
             _gpu.Context.PurgeUnlockedResources(false);
             ReleaseBuffers();
         }
-        var result = _swapChain.ResizeBuffers(Buffers, (uint)Width, (uint)Height, Format.B8G8R8A8_UNorm, SwapChainFlags.None);
+        var result = _swapChain.ResizeBuffers(Buffers, (uint)Width, (uint)Height, Format.B8G8R8A8_UNorm, Flags);
         if (result.Failure)
         {
             // Still refused: keep the old size and buffers so the window goes on drawing.
@@ -424,6 +463,8 @@ internal sealed class CompositionSurface : IDisposable
         Captured?.Dispose();
         _visual.Dispose();
         _target.Dispose();
+        if (_latency != IntPtr.Zero) CloseHandle(_latency);
+        _swapChain2?.Dispose();
         _swapChain.Dispose();
         _upload?.Dispose();
         Bitmap.Dispose();

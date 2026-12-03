@@ -309,6 +309,8 @@ internal sealed class IslandApp : IDisposable
     private readonly AgentService _agents;
     private readonly LauncherService _launcher;
     private string _frontApp = "";
+    /// <summary>Windows' screenshot overlay is up: the island steps out of the way of its bar.</summary>
+    private bool _capturing;
     private readonly NotifyServer _server;
     private readonly VolumeFlyoutSuppressor _flyout = new();
     private readonly Platform.DimOverlay _dim = new();
@@ -1717,7 +1719,7 @@ internal sealed class IslandApp : IDisposable
                     var slim = (here && rule == "slim") || (_settings.SlimWhenCovered && covered);
                     if (slim != s.View.Slim) Log.Write($"Cover on {s.Monitor.Key}: {(slim ? "slim" : "full")} (fs={mon.Fullscreen} max={mon.Maximized} game={game} top={mon.Who})");
                     s.View.Slim = slim;
-                    var hidden = (_userHidden || (fullscreenHere && _settings.HideInFullscreen && !_settings.SlimWhenCovered) || (here && rule == "hide")) && _snapshot == null;
+                    var hidden = (_userHidden || _capturing || (fullscreenHere && _settings.HideInFullscreen && !_settings.SlimWhenCovered) || (here && rule == "hide")) && _snapshot == null;
                     if (hidden != s.View.Hidden && !_userHidden) Log.Write($"Full screen on {s.Monitor.Key}: {(hidden ? "hiding" : "showing")}");
                     s.View.Hidden = hidden;
                 }
@@ -1728,6 +1730,21 @@ internal sealed class IslandApp : IDisposable
                 foreach (var s in _screens) s.Window.KeepOnTop();
                 _chatOverlay?.Window.KeepOnTop();
                 nextTopCheck = now + 2;
+            }
+
+            // Windows' screenshot overlay (Win+Shift+S): its mode bar is at the top middle, under the
+            // island. Checked every frame (it's cheap) so the island is gone before the pointer gets there.
+            var capturing = FullscreenWatcher.ScreenCapture() && _snapshot == null;
+            if (capturing != _capturing)
+            {
+                _capturing = capturing;
+                Log.Write(capturing ? "Screenshot overlay: island steps aside" : "Screenshot overlay closed");
+                nextFullscreenCheck = now; // work out shown/hidden again straight away
+            }
+            foreach (var s in _screens)
+            {
+                s.View.Aside = capturing;
+                if (capturing) s.View.Hidden = true;
             }
 
             // The windows are click-through, so they never see the pointer arrive; poll it instead.
@@ -1775,7 +1792,12 @@ internal sealed class IslandApp : IDisposable
                 if (!w.Due(now)) continue;
                 // Behind windows: drawn once it shows again. While the island animates only real-time
                 // widgets (visualizers) keep going; one that animates with music must not stop for it.
-                if (!w.Dirty && ((budget <= 0 && !w.Realtime) || w.Window.Covered)) continue;
+                if (!w.Dirty && budget <= 0 && !w.Realtime) continue;
+                if (!w.Dirty && w.Window.Covered)
+                {
+                    w.Behind(now);
+                    continue;
+                }
                 lost |= !w.Render(now);
                 rendered = true;
                 budget--;

@@ -890,10 +890,17 @@ internal sealed class RmMeter(RmSkin skin, string name, string kind)
     }
 
     /// <summary>LinearGradient: "angle ; color ; offset | color ; offset". RadialGradient: "cx,cy ; ox,oy ; rx,ry ; color ; offset | …".</summary>
-    private static SKShader? Gradient(string kind, string def, SKRect bounds)
+    private sealed record GradientDef(SKColor[] Colors, float[] Offsets, string[] Head);
+
+    [ThreadStatic] private static Dictionary<string, GradientDef?>? _gradients;
+
+    /// <summary>A gradient's colours and stops, read once per definition (shapes ask every frame).</summary>
+    private static GradientDef? ParseGradient(bool radial, string def)
     {
+        var cache = _gradients ??= new Dictionary<string, GradientDef?>(StringComparer.Ordinal);
+        var key = (radial ? "R" : "L") + def;
+        if (cache.TryGetValue(key, out var hit)) return hit;
         var stops = def.Split('|').Select(s => s.Trim()).ToList();
-        if (stops.Count == 0) return null;
         var head = stops[0].Split(';').Select(s => s.Trim()).ToList();
         var colors = new List<SKColor>();
         var offsets = new List<float>();
@@ -902,7 +909,6 @@ internal sealed class RmMeter(RmSkin skin, string name, string kind)
             colors.Add(RmSkin.ParseColor(colour, SKColors.White));
             offsets.Add((float)Math.Clamp(RmSkin.Eval(offset, 0), 0, 1));
         }
-        var radial = kind.StartsWith("Radial", StringComparison.OrdinalIgnoreCase);
         var skip = radial ? 3 : 1;
         if (head.Count >= skip + 2) Stop(head[skip], head[skip + 1]);
         foreach (var s in stops.Skip(1))
@@ -910,19 +916,29 @@ internal sealed class RmMeter(RmSkin skin, string name, string kind)
             var p = s.Split(';').Select(v => v.Trim()).ToList();
             if (p.Count >= 2) Stop(p[0], p[1]);
         }
-        if (colors.Count < 2) return null;
+        var parsed = colors.Count < 2 ? null : new GradientDef([.. colors], [.. offsets], [.. head]);
+        if (cache.Count > 1024) cache.Clear();
+        cache[key] = parsed;
+        return parsed;
+    }
+
+    private static SKShader? Gradient(string kind, string def, SKRect bounds)
+    {
+        var radial = kind.StartsWith("Radial", StringComparison.OrdinalIgnoreCase);
+        if (ParseGradient(radial, def) is not { } g) return null;
+        var head = g.Head;
         if (radial)
         {
             var c = RmSkin.SplitTop(head.ElementAtOrDefault(0) ?? "", ',');
             var r = RmSkin.SplitTop(head.ElementAtOrDefault(2) ?? "", ',');
             var center = new SKPoint(bounds.Left + (float)RmSkin.Eval(c.ElementAtOrDefault(0) ?? "", bounds.Width / 2), bounds.Top + (float)RmSkin.Eval(c.ElementAtOrDefault(1) ?? "", bounds.Height / 2));
             var radius = (float)RmSkin.Eval(r.ElementAtOrDefault(0) ?? "", Math.Max(bounds.Width, bounds.Height) / 2);
-            return SKShader.CreateRadialGradient(center, Math.Max(1, radius), [.. colors], [.. offsets], SKShaderTileMode.Clamp);
+            return SKShader.CreateRadialGradient(center, Math.Max(1, radius), g.Colors, g.Offsets, SKShaderTileMode.Clamp);
         }
         var angle = RmSkin.Eval(head[0], 0) * Math.PI / 180;
         var dx = (float)Math.Cos(angle) * bounds.Width / 2;
         var dy = (float)Math.Sin(angle) * bounds.Height / 2;
-        return SKShader.CreateLinearGradient(new SKPoint(bounds.MidX - dx, bounds.MidY - dy), new SKPoint(bounds.MidX + dx, bounds.MidY + dy), [.. colors], [.. offsets], SKShaderTileMode.Clamp);
+        return SKShader.CreateLinearGradient(new SKPoint(bounds.MidX - dx, bounds.MidY - dy), new SKPoint(bounds.MidX + dx, bounds.MidY + dy), g.Colors, g.Offsets, SKShaderTileMode.Clamp);
     }
 
     private void DrawShapes(SKCanvas canvas)
