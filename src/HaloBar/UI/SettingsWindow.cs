@@ -39,6 +39,8 @@ internal sealed partial class SettingsWindow : NativeWindow
     private readonly SettingsPanel _options;
     private readonly Ui _ui;
     private readonly TextField _search;
+    // Marks the layout dirty so the app reconciles the live wallpaper after the gallery changes it.
+    private readonly Action _applyLayout;
     private GraphicsDevice _gfx;
     private CompositionSurface _surface;
     private TextField? _focused;
@@ -69,16 +71,19 @@ internal sealed partial class SettingsWindow : NativeWindow
     public void CaptureNextFrame() => _surface.CaptureNext = true;
 
     /// <param name="widgets">The Widgets window instead: the same glass frame, with the widget gallery as its pages.</param>
-    public SettingsWindow(Hub hub, GraphicsDevice gfx, Action applyLayout, bool widgets = false)
+    /// <param name="wallpaper">The Live Wallpaper window instead: the same frame, with the wallpaper gallery as its pages.</param>
+    public SettingsWindow(Hub hub, GraphicsDevice gfx, Action applyLayout, bool widgets = false, bool wallpaper = false)
         : base("HaloBar.Settings", WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW)
     {
         _hub = hub;
         _gfx = gfx;
         _widgetMode = widgets;
+        _wallpaperMode = wallpaper;
+        _applyLayout = applyLayout;
         _options = new SettingsPanel(hub, applyLayout);
         _ui = new Ui(hub.Theme, Focus, () => _focused);
-        _search = new TextField(widgets ? "Search widgets" : "Search settings", _ => { });
-        SetWindowTextW(Handle, widgets ? "HaloBar Widgets" : "HaloBar Settings");
+        _search = new TextField(wallpaper ? "Search wallpapers" : widgets ? "Search widgets" : "Search settings", _ => { });
+        SetWindowTextW(Handle, wallpaper ? "HaloBar Live Wallpaper" : widgets ? "HaloBar Widgets" : "HaloBar Settings");
         var dark = 1;
         DwmSetWindowAttribute(Handle, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, ref dark, sizeof(int));
         // Glass: what's behind the window, blurred live by Windows' compositor (a host-backdrop
@@ -101,7 +106,8 @@ internal sealed partial class SettingsWindow : NativeWindow
         // Centred on the main screen, 920×660 DIPs (the widget gallery a little bigger).
         var primary = Monitors.All().FirstOrDefault(m => m.IsPrimary) ?? Monitors.All()[0];
         var s = primary.Scale;
-        int w = (int)((widgets ? 1060 : 920) * s), h = (int)((widgets ? 720 : 660) * s);
+        var gallery = widgets || wallpaper;
+        int w = (int)((gallery ? 1060 : 920) * s), h = (int)((gallery ? 720 : 660) * s);
         var b = primary.Bounds;
         SetWindowPos(Handle, IntPtr.Zero, b.Left + (b.Width - w) / 2, b.Top + (b.Height - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         GetClientRect(Handle, out var client);
@@ -113,7 +119,7 @@ internal sealed partial class SettingsWindow : NativeWindow
     /// <summary>Shows the window on <paramref name="page"/> (a page or section name), or where it was.</summary>
     public void Open(string? page = null)
     {
-        if (page != null && _widgetMode)
+        if (page != null && (_widgetMode || _wallpaperMode))
         {
             var i = PageNames.ToList().FindIndex(p => p.Equals(page, StringComparison.OrdinalIgnoreCase));
             if (i >= 0) ShowPage(i);
@@ -297,15 +303,15 @@ internal sealed partial class SettingsWindow : NativeWindow
         var theme = _hub.Theme;
         Pane(r, 16, raised: true);
         _ui.Text("HaloBar", r.Left + 22, 40, r.Width - 40, 18, Theme.Weight.Bold);
-        _ui.Text(_widgetMode ? "Widgets" : "Settings", r.Left + 22, 58, r.Width - 40, 11.5f, Theme.Weight.Regular, theme.Dim);
+        _ui.Text(_wallpaperMode ? "Live wallpaper" : _widgetMode ? "Widgets" : "Settings", r.Left + 22, 58, r.Width - 40, 11.5f, Theme.Weight.Regular, theme.Dim);
         _ui.Field(_search, new SKRect(r.Left + 14, 74, r.Right - 14, 104), 12.5f);
         var y = 122f;
         var names = PageNames;
         if (_page >= names.Count) _page = 0;
         for (var i = 0; i < names.Count; i++)
         {
-            // The widget gallery groups its pages under small headings.
-            if (_widgetMode && WidgetHeading(i) is { } heading)
+            // The galleries group their pages under small headings.
+            if ((_wallpaperMode ? WallpaperHeading(i) : _widgetMode ? WidgetHeading(i) : null) is { } heading)
             {
                 _ui.Text(heading, r.Left + 24, y + 16, r.Width - 40, 10, Theme.Weight.SemiBold, theme.Accent);
                 y += 24;
@@ -325,6 +331,11 @@ internal sealed partial class SettingsWindow : NativeWindow
 
     private void DrawContent(SKRect r)
     {
+        if (_wallpaperMode)
+        {
+            DrawWallpaper(r);
+            return;
+        }
         if (_widgetMode)
         {
             DrawWidgets(r);

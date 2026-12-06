@@ -268,6 +268,15 @@ internal sealed class AppSettings
 
     // Chat overlay: the chat in a window of its own on the screen.
     public bool ChatOverlay { get; set; }
+    public bool LiveWallpaper { get; set; }
+    /// <summary>Live-wallpaper source: "aurora", "image", "gif" or "slideshow".</summary>
+    public string WallpaperSource { get; set; } = "aurora";
+    /// <summary>The image/GIF file, or the slideshow folder, for the live wallpaper.</summary>
+    public string WallpaperPath { get; set; } = "";
+    /// <summary>Wallpapers the user has picked, most recent first, each as "source|path" (so the gallery can re-apply them).</summary>
+    public List<string> WallpaperRecents { get; set; } = [];
+    /// <summary>Forward the desktop cursor to a web wallpaper, so interactive ones respond (only while the desktop is in front).</summary>
+    public bool WallpaperInteractive { get; set; } = true;
     public string ChatBackground { get; set; } = "#0B0B0C";
     public int ChatOpacity { get; set; } = 92;
     public string ChatTextColor { get; set; } = "#F5F5F7";

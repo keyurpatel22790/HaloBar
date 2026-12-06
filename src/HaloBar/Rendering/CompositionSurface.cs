@@ -103,8 +103,8 @@ internal sealed class CompositionSurface : IDisposable
     private readonly GraphicsDevice _gfx;
     private readonly GpuSkia? _gpu;
     private readonly IDXGISwapChain1 _swapChain;
-    private readonly IDCompositionTarget _target;
-    private readonly IDCompositionVisual _visual;
+    private readonly IDCompositionTarget? _target;
+    private readonly IDCompositionVisual? _visual;
 
     public int Width { get; private set; }
     public int Height { get; private set; }
@@ -119,7 +119,7 @@ internal sealed class CompositionSurface : IDisposable
 
     /// <param name="scale">Above 1, the picture is that many times smaller than the window and the
     /// compositor stretches it smoothly.</param>
-    public CompositionSurface(GraphicsDevice gfx, IntPtr hwnd, int width, int height, float scale = 1)
+    public CompositionSurface(GraphicsDevice gfx, IntPtr hwnd, int width, int height, float scale = 1, bool forHwnd = false)
     {
         _gfx = gfx;
         _gpu = gfx.Gpu;
@@ -139,24 +139,34 @@ internal sealed class CompositionSurface : IDisposable
             SampleDescription = new SampleDescription(1, 0),
             Scaling = Scaling.Stretch,
             SwapEffect = SwapEffect.FlipSequential,
-            AlphaMode = AlphaMode.Premultiplied,
+            // Opaque when presenting straight to a window (the live wallpaper); premultiplied for a
+            // DirectComposition visual (the island), which has transparent edges.
+            AlphaMode = forHwnd ? AlphaMode.Ignore : AlphaMode.Premultiplied,
             Flags = Flags,
         };
         // On the GPU the swap chain belongs to the D3D12 queue Skia draws with.
-        _swapChain = _gpu != null
-            ? gfx.Factory.CreateSwapChainForComposition(_gpu.Queue, desc)
-            : gfx.Factory.CreateSwapChainForComposition(gfx.Device, desc);
+        if (forHwnd)
+            _swapChain = _gpu != null
+                ? gfx.Factory.CreateSwapChainForHwnd(_gpu.Queue, hwnd, desc, null, null)
+                : gfx.Factory.CreateSwapChainForHwnd(gfx.Device, hwnd, desc, null, null);
+        else
+            _swapChain = _gpu != null
+                ? gfx.Factory.CreateSwapChainForComposition(_gpu.Queue, desc)
+                : gfx.Factory.CreateSwapChainForComposition(gfx.Device, desc);
         StartLatency();
-        gfx.Composition.CreateTargetForHwnd(hwnd, true, out _target!).CheckError();
-        _visual = gfx.Composition.CreateVisual();
-        _visual.SetContent(_swapChain).CheckError();
-        if (scale > 1)
+        if (!forHwnd)
         {
-            _visual.SetTransform(System.Numerics.Matrix3x2.CreateScale(scale)).CheckError();
-            _visual.SetBitmapInterpolationMode(BitmapInterpolationMode.Linear).CheckError();
+            gfx.Composition.CreateTargetForHwnd(hwnd, true, out _target!).CheckError();
+            _visual = gfx.Composition.CreateVisual();
+            _visual.SetContent(_swapChain).CheckError();
+            if (scale > 1)
+            {
+                _visual.SetTransform(System.Numerics.Matrix3x2.CreateScale(scale)).CheckError();
+                _visual.SetBitmapInterpolationMode(BitmapInterpolationMode.Linear).CheckError();
+            }
+            _target.SetRoot(_visual).CheckError();
+            gfx.Composition.Commit().CheckError();
         }
-        _target.SetRoot(_visual).CheckError();
-        gfx.Composition.Commit().CheckError();
         Bitmap = NewBitmap();
         if (_gpu != null) StartGpu();
         else _upload = NewUpload();
@@ -461,8 +471,8 @@ internal sealed class CompositionSurface : IDisposable
         _captureCanvas?.Dispose();
         _capture?.Dispose();
         Captured?.Dispose();
-        _visual.Dispose();
-        _target.Dispose();
+        _visual?.Dispose();
+        _target?.Dispose();
         if (_latency != IntPtr.Zero) CloseHandle(_latency);
         _swapChain2?.Dispose();
         _swapChain.Dispose();

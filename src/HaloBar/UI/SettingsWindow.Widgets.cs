@@ -27,7 +27,8 @@ internal sealed partial class SettingsWindow
     private long _widgetPagesAt = -10_000;
     private List<Tile>? _tiles;
 
-    private IReadOnlyList<string> PageNames => _widgetMode ? WidgetPages().Select(p => p.Name).ToList() : Pages.Select(p => p.Page).ToList();
+    private IReadOnlyList<string> PageNames => _wallpaperMode ? WallpaperPages().Select(p => p.Name).ToList()
+        : _widgetMode ? WidgetPages().Select(p => p.Name).ToList() : Pages.Select(p => p.Page).ToList();
 
     private string? WidgetHeading(int i) => WidgetPages().ElementAtOrDefault(i)?.Heading;
 

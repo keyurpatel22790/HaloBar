@@ -20,7 +20,10 @@ internal sealed record StatsSnapshot(float Cpu, float Gpu, float Ram, double Ram
 internal sealed class StatsService : IDisposable
 {
     private readonly CancellationTokenSource _cts = new();
-    private long _idle, _kernel, _user;
+    // CPU is measured by summing every process's busy time, not GetSystemTimes: on some PCs the system
+    // idle counter is broken (never advances), which pins the old "1 - idle/total" formula at 100%.
+    private Dictionary<long, long> _cpuPrev = new(), _cpuCur = new();
+    private long _cpuAtMs;
     private long _rx, _tx;
     private DateTime _netAt;
     private IntPtr _gpuQuery, _gpuCounter, _thermalQuery, _thermalCounter;
@@ -63,12 +66,7 @@ internal sealed class StatsService : IDisposable
 
     private StatsSnapshot Sample()
     {
-        // CPU: busy share of the time since the last sample. Kernel time includes idle time.
-        GetSystemTimes(out var idle, out var kernel, out var user);
-        var dIdle = idle - _idle;
-        var dTotal = kernel - _kernel + (user - _user);
-        var cpu = _kernel == 0 || dTotal <= 0 ? 0 : (float)Math.Clamp(1 - (double)dIdle / dTotal, 0, 1);
-        (_idle, _kernel, _user) = (idle, kernel, user);
+        var cpu = SampleCpu();
 
         var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
         GlobalMemoryStatusEx(ref mem);
@@ -102,6 +100,66 @@ internal sealed class StatsService : IDisposable
             _gpuTemp = ReadNvidiaTemp();
         }
         return new StatsSnapshot(cpu, ReadGpu(), (float)(used / total), used, total, down, up) { CpuTemp = _cpuTemp, GpuTemp = _gpuTemp };
+    }
+
+    /// <summary>
+    /// Total CPU use as the busy time charged to every process since the last sample, over the wall time
+    /// × the core count — what Task Manager shows. This reads each process's kernel+user time (not the
+    /// idle counter), so it stays right on PCs where the system idle time is broken. Per-process deltas
+    /// (not a running total) keep it correct when a busy process exits between samples.
+    /// </summary>
+    private float SampleCpu()
+    {
+        ReadProcessTimes(_cpuCur);
+        var nowMs = Environment.TickCount64;
+        float cpu = 0;
+        if (_cpuPrev.Count > 0 && _cpuAtMs != 0)
+        {
+            long busy = 0;
+            foreach (var (pid, t) in _cpuCur)
+                if (_cpuPrev.TryGetValue(pid, out var was) && t > was) busy += t - was;
+            // Times are in 100 ns units; convert the elapsed wall time to match.
+            var elapsed = Math.Max(1, nowMs - _cpuAtMs) * 10_000.0;
+            cpu = (float)Math.Clamp(busy / (elapsed * Environment.ProcessorCount), 0, 1);
+        }
+        _cpuAtMs = nowMs;
+        (_cpuPrev, _cpuCur) = (_cpuCur, _cpuPrev); // keep this reading as the baseline; reuse the old map
+        return cpu;
+    }
+
+    /// <summary>Fills <paramref name="into"/> with each process's kernel+user CPU time (100 ns), keyed by PID. Skips the idle process (PID 0).</summary>
+    private static void ReadProcessTimes(Dictionary<long, long> into)
+    {
+        into.Clear();
+        const int SystemProcessInformation = 5;
+        const int STATUS_INFO_LENGTH_MISMATCH = unchecked((int)0xC0000004);
+        var len = 512 * 1024;
+        var buf = Marshal.AllocHGlobal(len);
+        try
+        {
+            var st = NtQuerySystemInformation(SystemProcessInformation, buf, len, out var need);
+            while (st == STATUS_INFO_LENGTH_MISMATCH)
+            {
+                Marshal.FreeHGlobal(buf);
+                len = need + 128 * 1024;
+                buf = Marshal.AllocHGlobal(len);
+                st = NtQuerySystemInformation(SystemProcessInformation, buf, len, out need);
+            }
+            if (st != 0) return;
+            // SYSTEM_PROCESS_INFORMATION (x64): NextEntryOffset@0, UserTime@0x28, KernelTime@0x30, UniqueProcessId@0x50.
+            var p = buf;
+            while (true)
+            {
+                var next = Marshal.ReadInt32(p, 0);
+                var user = Marshal.ReadInt64(p, 0x28);
+                var kernel = Marshal.ReadInt64(p, 0x30);
+                var pid = Marshal.ReadIntPtr(p, 0x50).ToInt64();
+                if (pid != 0) into[pid] = user + kernel;
+                if (next == 0) break;
+                p = IntPtr.Add(p, next);
+            }
+        }
+        finally { Marshal.FreeHGlobal(buf); }
     }
 
     private void OpenThermalCounter()
@@ -229,7 +287,7 @@ internal sealed class StatsService : IDisposable
         public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
     }
 
-    [DllImport("kernel32.dll")] private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    [DllImport("ntdll.dll")] private static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int length, out int returnLength);
     [DllImport("kernel32.dll")] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX status);
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhOpenQueryW(string? source, IntPtr user, out IntPtr query);
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr user, out IntPtr counter);

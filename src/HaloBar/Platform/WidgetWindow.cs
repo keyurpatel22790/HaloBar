@@ -202,21 +202,38 @@ internal sealed class WidgetWindow : NativeWindow
                 // Only the position: sending it to the bottom here dropped it behind the desktop
                 // while the desktop was in front (widgets are lifted above it then).
                 if (_dragging)
+                {
+                    // Hold onto the mouse: a desktop-layer, no-activate window can have its capture yanked
+                    // (e.g. another window grabbing the pointer). Re-assert it so the drag keeps tracking.
+                    if (GetCapture() != Handle) SetCapture(Handle);
                     SetWindowPos(Handle, IntPtr.Zero, _startRect.Left + now.X - _pressAt.X, _startRect.Top + now.Y - _pressAt.Y, 0, 0,
                         SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+                }
+                return IntPtr.Zero;
+            case WM_CAPTURECHANGED:
+                // Capture was taken away mid-drag. Commit where the widget is now so the move still saves,
+                // instead of silently freezing and reverting to the old spot on the next restart.
+                if (_dragging) { var cr = Rect; Moved?.Invoke(cr.Left, cr.Top); }
+                _pressed = false;
+                _dragging = false;
+                _blocked = false;
                 return IntPtr.Zero;
             case WM_LBUTTONUP:
                 if (!_pressed) return IntPtr.Zero;
+                // Clear the drag state BEFORE releasing capture: ReleaseCapture posts WM_CAPTURECHANGED back
+                // to us, and we only want that handler to act on an *unexpected* capture loss, not this one.
+                var wasDragging = _dragging;
+                var wasBlocked = _blocked;
                 _pressed = false;
-                ReleaseCapture();
-                if (_dragging)
+                _dragging = false;
+                _blocked = false;
+                if (wasDragging)
                 {
                     var r = Rect;
                     Moved?.Invoke(r.Left, r.Top);
                 }
-                else if (!_blocked) Clicked?.Invoke(LoWord(lParam), HiWord(lParam));
-                _dragging = false;
-                _blocked = false;
+                else if (!wasBlocked) Clicked?.Invoke(LoWord(lParam), HiWord(lParam));
+                ReleaseCapture();
                 return IntPtr.Zero;
             case WM_RBUTTONUP:
                 RightClicked?.Invoke();
@@ -281,6 +298,7 @@ internal sealed class WidgetWindow : NativeWindow
     }
     [DllImport("user32.dll")] private static extern IntPtr SetCapture(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] private static extern IntPtr GetCapture();
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT p);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowW(string? className, string? windowName);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);

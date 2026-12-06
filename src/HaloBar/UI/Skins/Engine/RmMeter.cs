@@ -841,7 +841,10 @@ internal sealed class RmMeter(RmSkin skin, string name, string kind)
     private static void ArcTo(SKPath path, float x0, float y0, float x1, float y1, float degrees, float direction, float size)
     {
         var chord = (float)Math.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
-        var theta = Math.Clamp(Math.Abs(degrees), 1, 359) * Math.PI / 180;
+        // theta must match the sweep the chord was measured at, or the reconstructed radius collapses as
+        // the angle nears 360° (start and end converge): a near-full ring (e.g. 100% gauge) would shrink
+        // to a tiny loop. Keep it just shy of 360° so sin(theta/2) stays non-zero.
+        var theta = Math.Clamp(Math.Abs(degrees), 1, 359.95) * Math.PI / 180;
         var radius = (float)(chord / (2 * Math.Sin(theta / 2)));
         path.ArcTo(radius, radius, 0, size != 0 || Math.Abs(degrees) > 180 ? SKPathArcSize.Large : SKPathArcSize.Small,
             direction != 0 ? SKPathDirection.CounterClockwise : SKPathDirection.Clockwise, x1, y1);

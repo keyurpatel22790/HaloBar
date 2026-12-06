@@ -29,6 +29,36 @@ internal static class FolderPicker
         thread.Start();
     }
 
+    /// <summary>Like <see cref="Pick"/>, but for a single file (any type).</summary>
+    public static void PickFile(string title, Action<string> picked)
+    {
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var dialog = (IFileDialog)Activator.CreateInstance(Type.GetTypeFromCLSID(FileOpenDialog)!)!;
+                try
+                {
+                    dialog.GetOptions(out var options);
+                    dialog.SetOptions(options | FOS_FORCEFILESYSTEM);
+                    dialog.SetTitle(title);
+                    if (dialog.Show(IntPtr.Zero) != 0) return; // cancelled
+                    dialog.GetResult(out var item);
+                    item.GetDisplayName(SIGDN_FILESYSPATH, out var name);
+                    try { if (Marshal.PtrToStringUni(name) is { } f) picked(f); }
+                    finally { Marshal.FreeCoTaskMem(name); }
+                }
+                finally { Marshal.ReleaseComObject(dialog); }
+            }
+            catch (Exception ex) when (ex is COMException or InvalidCastException)
+            {
+                Log.Write($"File picker: {ex.Message}");
+            }
+        }) { IsBackground = true, Name = "File picker" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
+
     private static string? Show(string title, string? start)
     {
         var dialog = (IFileDialog)Activator.CreateInstance(Type.GetTypeFromCLSID(FileOpenDialog)!)!;

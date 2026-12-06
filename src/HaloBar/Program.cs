@@ -552,6 +552,7 @@ internal sealed class IslandApp : IDisposable
         _chatOverlay?.ReplaceSurface(_gfx);
         _settingsWindow?.ReplaceSurface(_gfx);
         _widgetsWindow?.ReplaceSurface(_gfx);
+        _wallpaperWindow?.ReplaceSurface(_gfx);
         _annotate?.ReplaceSurface(_gfx);
         _dirty = true;
     }
@@ -559,9 +560,76 @@ internal sealed class IslandApp : IDisposable
     // ───────────────────────────── desktop widgets ─────────────────────────────
 
     private readonly List<DesktopWidget> _widgets = [];
+    private Services.WallpaperService? _wallpaper;
+    private Platform.WebWallpaper? _webWallpaper;
+    private string? _wallpaperKey;
+
+    private static SKRectI PrimaryWallpaperBounds()
+    {
+        var all = Platform.Monitors.All();
+        var p = all.FirstOrDefault(m => m.IsPrimary) ?? all[0];
+        var b = p.Bounds;
+        return new SKRectI(b.Left, b.Top, b.Right, b.Bottom);
+    }
+
+    // Where an HTML wallpaper's entry page tends to live when it isn't at the folder's root: the output
+    // of common build tools, so a wallpaper cloned straight from a repo (like the 3D-earth one) still works.
+    private static readonly string[] WebIndexDirs = ["", "dist", "build", "public", "src", "web", "www", "app"];
+
+    /// <summary>
+    /// The page to open for a web wallpaper: a URL or .html file as given; otherwise the entry page inside
+    /// a folder. A Lively pack names its own entry in LivelyInfo.json ("FileName"); failing that we look in
+    /// the folder and the usual build output dirs, then fall back to the shallowest index.html anywhere under it.
+    /// </summary>
+    private static string? ResolveWebIndex(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        if (path.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return path;
+        if (File.Exists(path) && path.EndsWith(".html", StringComparison.OrdinalIgnoreCase)) return path;
+        if (!Directory.Exists(path)) return null;
+
+        // A Lively wallpaper pack points at its own entry file (which may itself be a remote URL).
+        if (LivelyEntry(path) is { } entry) return entry;
+
+        // The folder itself, then the usual build-output subfolders.
+        foreach (var dir in WebIndexDirs)
+        {
+            var candidate = Path.Combine(path, dir, "index.html");
+            if (File.Exists(candidate)) return candidate;
+        }
+
+        // Last resort: the index.html (or any .html) nearest the top of the tree.
+        try
+        {
+            var found = Directory.EnumerateFiles(path, "*.html", SearchOption.AllDirectories)
+                .OrderBy(f => f.Count(c => c is '\\' or '/'))
+                .ThenByDescending(f => Path.GetFileName(f).Equals("index.html", StringComparison.OrdinalIgnoreCase))
+                .FirstOrDefault();
+            if (found != null) return found;
+        }
+        catch (Exception ex) { Log.Write($"Web wallpaper: couldn't scan {path}: {ex.Message}"); }
+        return null;
+    }
+
+    /// <summary>A Lively pack's own entry page from its LivelyInfo.json "FileName" (a file in the folder, or a URL), or null.</summary>
+    private static string? LivelyEntry(string folder)
+    {
+        var info = Path.Combine(folder, "LivelyInfo.json");
+        if (!File.Exists(info)) return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(info));
+            if (!doc.RootElement.TryGetProperty("FileName", out var fn) || fn.GetString() is not { Length: > 0 } named) return null;
+            if (named.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return named;
+            var full = Path.GetFullPath(Path.Combine(folder, named.Replace('/', Path.DirectorySeparatorChar)));
+            return File.Exists(full) ? full : null;
+        }
+        catch (Exception ex) { Log.Write($"Web wallpaper: LivelyInfo.json unreadable: {ex.Message}"); return null; }
+    }
     private ChatOverlay? _chatOverlay;
     private SettingsWindow? _settingsWindow;
     private SettingsWindow? _widgetsWindow;
+    private SettingsWindow? _wallpaperWindow;
     private AnnotateWindow? _annotate;
 
     /// <summary>The Settings window, made the first time it's asked for and kept (closing hides it).</summary>
@@ -573,6 +641,14 @@ internal sealed class IslandApp : IDisposable
             _widgetsWindow ??= new SettingsWindow(_hub, _gfx, () => _layoutDirty = true, widgets: true);
             var colon = page.IndexOf(':');
             _widgetsWindow.Open(colon > 0 ? page[(colon + 1)..] : null);
+            return;
+        }
+        // "wallpaper" (or "wallpaper:<page>") opens the Live Wallpaper window.
+        if (page != null && page.StartsWith("wallpaper", StringComparison.OrdinalIgnoreCase))
+        {
+            _wallpaperWindow ??= new SettingsWindow(_hub, _gfx, () => _layoutDirty = true, wallpaper: true);
+            var colon = page.IndexOf(':');
+            _wallpaperWindow.Open(colon > 0 ? page[(colon + 1)..] : null);
             return;
         }
         _settingsWindow ??= new SettingsWindow(_hub, _gfx, () => _layoutDirty = true);
@@ -643,6 +719,21 @@ internal sealed class IslandApp : IDisposable
         }
         // A .rmskin dropped into the Skins folder is unpacked (checked every few seconds).
         UI.Skins.Engine.RmLibrary.ImportPending();
+        // The live wallpaper comes and goes with its switch in Settings, and rebuilds when its source changes.
+        var wallpaperKey = _settings.LiveWallpaper ? $"{_settings.WallpaperSource}|{_settings.WallpaperPath}|{_settings.WallpaperInteractive}" : null;
+        if (wallpaperKey != _wallpaperKey)
+        {
+            _wallpaper?.Dispose(); _wallpaper = null;
+            _webWallpaper?.Dispose(); _webWallpaper = null;
+            if (wallpaperKey != null)
+            {
+                if (_settings.WallpaperSource == "web" && ResolveWebIndex(_settings.WallpaperPath) is { } index)
+                    _webWallpaper = new Platform.WebWallpaper(index, PrimaryWallpaperBounds(), Post, _settings.WallpaperInteractive, _settings.WallpaperPath);
+                else
+                    _wallpaper = new Services.WallpaperService(_settings.WallpaperSource, _settings.WallpaperPath);
+            }
+            _wallpaperKey = wallpaperKey;
+        }
         // The chat overlay comes and goes with its switch in Settings.
         if (_settings.ChatOverlay && _chatOverlay == null) _chatOverlay = new ChatOverlay(_hub, _gfx);
         else if (!_settings.ChatOverlay && _chatOverlay != null)
@@ -907,12 +998,17 @@ internal sealed class IslandApp : IDisposable
                 return;
             }
             if (panel?.Equals("settings-window", StringComparison.OrdinalIgnoreCase) == true
-                || panel?.StartsWith("widgets-window", StringComparison.OrdinalIgnoreCase) == true)
+                || panel?.StartsWith("widgets-window", StringComparison.OrdinalIgnoreCase) == true
+                || panel?.StartsWith("wallpaper-window", StringComparison.OrdinalIgnoreCase) == true)
             {
-                // "widgets-window:Aurora" opens the Widgets window on that page first.
+                // "widgets-window:Aurora" / "wallpaper-window:Library" opens that gallery on that page first.
                 if (panel.StartsWith("widgets-window", StringComparison.OrdinalIgnoreCase))
                     OpenSettingsWindow("widgets" + (panel.IndexOf(':') is var at && at > 0 ? panel[at..] : ""));
-                if ((panel.StartsWith("widgets", StringComparison.OrdinalIgnoreCase) ? _widgetsWindow : _settingsWindow) is { } window)
+                else if (panel.StartsWith("wallpaper-window", StringComparison.OrdinalIgnoreCase))
+                    OpenSettingsWindow("wallpaper" + (panel.IndexOf(':') is var at && at > 0 ? panel[at..] : ""));
+                var target = panel.StartsWith("widgets", StringComparison.OrdinalIgnoreCase) ? _widgetsWindow
+                    : panel.StartsWith("wallpaper", StringComparison.OrdinalIgnoreCase) ? _wallpaperWindow : _settingsWindow;
+                if (target is { } window)
                 {
                     window.Dirty = true;
                     window.CaptureNextFrame();
@@ -1463,6 +1559,7 @@ internal sealed class IslandApp : IDisposable
         TrayMenuItem.Separator,
         new("Settings…", () => OpenSettingsWindow(null)),
         new("Widgets…", () => OpenSettingsWindow("widgets")),
+        new("Live wallpaper…", () => OpenSettingsWindow("wallpaper")),
         new("Open settings file", () => { _settings.Save(); Open(Path.Combine(AppPaths.Folder, "settings.json")); }),
         new("Open log", () => Open(Log.FilePath)),
         TrayMenuItem.Separator,
@@ -1814,6 +1911,11 @@ internal sealed class IslandApp : IDisposable
                 lost |= !widgetsWindow.Render(now, Math.Min(0.05, now - widgetsWindow.LastFrame));
                 rendered = true;
             }
+            if (_wallpaperWindow is { } wallpaperWindow && wallpaperWindow.Due(now))
+            {
+                lost |= !wallpaperWindow.Render(now, Math.Min(0.05, now - wallpaperWindow.LastFrame));
+                rendered = true;
+            }
             if (_annotate is { } annotate && annotate.Due(now))
             {
                 lost |= !annotate.Render(now, Math.Min(0.05, now - annotate.LastFrame));
@@ -1915,6 +2017,7 @@ internal sealed class IslandApp : IDisposable
         _chatOverlay?.Dispose();
         _settingsWindow?.Dispose();
         _widgetsWindow?.Dispose();
+        _wallpaperWindow?.Dispose();
         _annotate?.Dispose();
         if (_foregroundHookHandle != IntPtr.Zero) UnhookWinEvent(_foregroundHookHandle);
         RemoveClipboardFormatListener(_host.Handle);

@@ -97,6 +97,29 @@ internal sealed class SettingsPanel(Hub hub, Action applyLayout) : Panel(hub)
             Toggle("Slim over maximised windows", "A thin line over maximised or full-screen windows on each screen, so it never covers your tabs", () => s.SlimWhenCovered, v => s.SlimWhenCovered = v),
             Toggle("Weather on the island", "Rain, snow, fog, stars and sunset light from the live weather (off while saving battery)", () => s.WeatherEffects, v => s.WeatherEffects = v),
         ]);
+        yield return ("Live wallpaper", [
+            Named("Live wallpaper", "An animated wallpaper behind your icons: a video, web page, GIF, image, folder slideshow, or the built-in aurora.",
+                [("off", "Off"), ("aurora", "Aurora"), ("video", "Video"), ("web", "Web"), ("gif", "GIF"), ("image", "Image"), ("slideshow", "Slideshow")],
+                () => s.LiveWallpaper ? s.WallpaperSource : "off",
+                v => { if (v == "off") s.LiveWallpaper = false; else { s.LiveWallpaper = true; s.WallpaperSource = v; } }),
+            new("Choose a file or folder", "A video (mp4), GIF or image; a web folder (index.html); or a folder of images for a slideshow",
+                () => s.WallpaperPath.Length > 0 ? System.IO.Path.GetFileName(s.WallpaperPath.TrimEnd('\\')) : "Pick…",
+                () =>
+                {
+                    if (s.WallpaperSource is "slideshow" or "web")
+                        FolderPicker.Pick(s.WallpaperSource == "web" ? "Choose a web wallpaper folder (with index.html)" : "Choose a slideshow folder", s.WallpaperPath, f => { s.WallpaperPath = f; s.LiveWallpaper = true; s.Save(); });
+                    else
+                        FolderPicker.PickFile("Choose a video, GIF or image", f =>
+                        {
+                            s.WallpaperPath = f;
+                            var ext = System.IO.Path.GetExtension(f).ToLowerInvariant();
+                            s.WallpaperSource = ext == ".gif" ? "gif"
+                                : ext is ".mp4" or ".mkv" or ".webm" or ".mov" or ".avi" or ".m4v" ? "video" : "image";
+                            s.LiveWallpaper = true;
+                            s.Save();
+                        });
+                }),
+        ]);
         yield return ("Surface and colour", [
             new("Surface", "The island's material: dark, light, glass, aurora…", () => Hub.Theme.Surface.Name, () =>
             {

@@ -15,7 +15,7 @@ internal static class Native
 
     public const uint WM_DESTROY = 0x2, WM_CLOSE = 0x10, WM_QUIT = 0x12, WM_SETCURSOR = 0x20, WM_MOUSEACTIVATE = 0x21,
         WM_DISPLAYCHANGE = 0x7E, WM_COMMAND = 0x111, WM_MOUSEMOVE = 0x200, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202,
-        WM_RBUTTONUP = 0x205, WM_MOUSEWHEEL = 0x20A, WM_DPICHANGED = 0x2E0, WM_HOTKEY = 0x312,
+        WM_RBUTTONUP = 0x205, WM_MOUSEWHEEL = 0x20A, WM_CAPTURECHANGED = 0x215, WM_DPICHANGED = 0x2E0, WM_HOTKEY = 0x312,
         WM_CLIPBOARDUPDATE = 0x31D, WM_APP = 0x8000;
     public const int MA_NOACTIVATE = 3;
 
@@ -139,8 +139,12 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hwnd, char[] name, int max);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc proc, IntPtr param);
+    public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr param);
     [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
     [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
