@@ -589,31 +589,35 @@ internal sealed class IslandView
         if (visible <= 0.01f) return;
 
         var rect = Bounds;
-        using var shape = Shape(rect, Math.Min((float)_radius.Value, rect.Height / 2));
+        var rad = Math.Min((float)_radius.Value, rect.Height / 2);
+        // In notch mode the glass/outline are drawn with a rect lifted above the top edge so the
+        // rounded top corners clip off-screen (flush top); the island's content still uses rect.
+        var glassRect = GlassRect(rect, rad);
+        using var shape = Shape(rect, rad);
         using var layer = new SKPaint { Color = SKColors.White.WithAlpha((byte)(255 * visible)) };
         canvas.SaveLayer(layer);
 
         var lift = Math.Clamp((rect.Height - 34) / 120f, 0, 1);
         if (Glass is { } glass && _theme.Surface.Effect == SurfaceEffect.Lens)
-            DrawGlass(canvas, shape, rect, glass, lift);
+            DrawGlass(canvas, shape, glassRect, glass, lift);
         else if (_theme.Surface.Effect == SurfaceEffect.Lens)
         {
             // The lens can't read the screen now (shown in screen sharing, or the PC was locked):
             // Windows' live blur sits behind (the backdrop), and this finishes it like the lens does.
-            DrawGlassLook(canvas, shape, rect, lift);
+            DrawGlassLook(canvas, shape, glassRect, lift);
         }
         else using (var fill = new SKPaint { Color = _theme.Background, IsAntialias = true })
         {
             // A shadow would show through a see-through surface as a dark smudge.
             if (lift > 0 && !_theme.Surface.SeeThrough)
                 fill.ImageFilter = SKImageFilter.CreateDropShadow(0, 6 * lift, 14 * lift, 14 * lift, SKColors.Black.WithAlpha((byte)(120 * lift)));
-            using var gradient = _theme.BackgroundShader(rect);
+            using var gradient = _theme.BackgroundShader(glassRect);
             fill.Shader = gradient;
             canvas.DrawPath(shape, fill);
         }
         using (var edge = new SKPaint { Color = _theme.Edge, IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1 })
         {
-            using var ring = _theme.EdgeShader(rect);
+            using var ring = _theme.EdgeShader(glassRect);
             if (ring != null)
             {
                 edge.Shader = ring;
@@ -647,35 +651,49 @@ internal sealed class IslandView
     }
 
     /// <summary>
-    /// The island's outline. The notch shape hangs from the screen's top edge: square at the top,
-    /// rounded at the bottom, and joined to the edge by small inward curves like a MacBook's notch.
+    /// The island's outline: a rounded rect. In notch mode the caller passes a rect whose top sits a
+    /// corner-radius ABOVE the screen edge (see <see cref="GlassRect"/>), so the rounded top corners
+    /// are clipped off by the edge and the island hangs flush — no rounded border at the top.
     /// </summary>
+    private const float NotchFlare = 8f;
+
+    /// <summary>The top-corner flare, in DIPs. None on the thin slim/listening strip (where it would
+    /// dominate), and scaled down on short states so it only really shows on the pill and the panel.</summary>
+    private float Flare(SKRect r) => Notch && !SlimNow ? Math.Min(NotchFlare, r.Height / 6f) : 0f;
+
+    /// <summary>The island outline. Island mode: a rounded rect. Notch mode: a tab that hangs flush
+    /// from the top — straight sides, rounded bottom, and small CONCAVE flares at the top-outer corners
+    /// where it blends into the screen edge, like a MacBook notch.</summary>
     private SKPath Shape(SKRect r, float radius)
     {
-        using var b = new SKPathBuilder();
-        if (!Notch || SlimNow)
+        var b = new SKPathBuilder();
+        if (!Notch)
         {
-            // Floating island: fully rounded, unchanged.
             b.AddRoundRect(new SKRoundRect(r, radius));
             return b.Detach();
         }
-        // Notch: hangs from the screen's top edge. Bleed the top a few px ABOVE the edge so the flat
-        // top line, the inward "ears" and the rim are clipped off by the screen edge — leaving a clean
-        // flush top with no visible rounded border, even if positioning is off by a pixel or two.
-        const float bleed = 8f;
-        var top = r.Top - bleed;
-        var ear = Math.Min(10, r.Height / 3);
-        var bottom = Math.Min(radius, r.Height - ear);
-        b.MoveTo(r.Left - ear, top);
-        b.QuadTo(r.Left, top, r.Left, top + ear);
+        var flare = Flare(r);
+        var topY = r.Top - 2f;                               // tiny bleed so the top line/rim clip off the edge
+        var bottom = Math.Min(radius, r.Height / 2);
+        b.MoveTo(r.Left - flare, topY);                      // top-left, flared outward
+        b.QuadTo(r.Left, topY, r.Left, topY + flare);        // concave fillet in to the straight side
         b.LineTo(r.Left, r.Bottom - bottom);
         b.QuadTo(r.Left, r.Bottom, r.Left + bottom, r.Bottom);
         b.LineTo(r.Right - bottom, r.Bottom);
         b.QuadTo(r.Right, r.Bottom, r.Right, r.Bottom - bottom);
-        b.LineTo(r.Right, top + ear);
-        b.QuadTo(r.Right, top, r.Right + ear, top);
+        b.LineTo(r.Right, topY + flare);
+        b.QuadTo(r.Right, topY, r.Right + flare, topY);      // concave fillet out to the top-right corner
         b.Close();
         return b.Detach();
+    }
+
+    /// <summary>The rect the GLASS is drawn with. In notch mode it is widened to cover the top flares
+    /// and lifted above the edge so the glass fills the flared tab; content still uses <see cref="Bounds"/>.</summary>
+    private SKRect GlassRect(SKRect rect, float radius)
+    {
+        if (!Notch) return rect;
+        var flare = Flare(rect);
+        return new SKRect(rect.Left - flare, rect.Top - radius - 2f, rect.Right + flare, rect.Bottom);
     }
 
     // ───────────────────────────── glass ─────────────────────────────
@@ -687,7 +705,7 @@ internal sealed class IslandView
         // How far the text has turned dark (0 light, 1 dark), evenly through its crossfade.
         var dark = (float)Math.Clamp((0.97 - (t.Red * 0.3 + t.Green * 0.59 + t.Blue * 0.11) / 255) / 0.89, 0, 1);
         Rendering.LiquidGlass.Draw(canvas, shape, rect, Math.Min((float)_radius.Value, rect.Height / 2), glass,
-            GlassArea.IsEmpty ? rect : GlassArea, lift, dark, _theme.SmoothTone, Prefs.GlassFrost, _theme.Background);
+            GlassArea.IsEmpty ? Bounds : GlassArea, lift, dark, _theme.SmoothTone, Prefs.GlassFrost, _theme.Background);
     }
 
     /// <summary>
