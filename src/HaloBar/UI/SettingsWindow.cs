@@ -487,7 +487,14 @@ internal sealed partial class SettingsWindow : NativeWindow
             if (_focused == _search) _search.Clear();
             EndTyping();
         }
-        else if (vk != 0x0D) _focused.Key(vk);
+        else if (vk == 0x0D)
+        {
+            // Enter submits the focused field (e.g. the video-link box), then stops typing.
+            var field = _focused;
+            field.Submit(field.Text);
+            if (_focused == field) EndTyping();
+        }
+        else _focused.Key(vk);
         if (_focused == _search) _scroll.Snap(0);
         Dirty = true;
     }

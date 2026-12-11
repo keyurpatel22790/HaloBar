@@ -404,6 +404,8 @@ internal sealed class IslandApp : IDisposable
             ToggleDoNotDisturb = () => Post(ToggleDoNotDisturb),
             ToggleSharing = () => Post(ToggleSharing),
             ToggleKeepAwake = () => Post(ToggleKeepAwake),
+            ToggleScreenDim = () => Post(ToggleScreenDim),
+            ToggleWallpaperPause = () => Post(ToggleWallpaperPause),
             Banners = new BannerService(settings),
             ApiPort = settings.NotifyPort,
             ShowHud = hud => Post(() => ShowHud(hud)),
@@ -563,6 +565,29 @@ internal sealed class IslandApp : IDisposable
     private Services.WallpaperService? _wallpaper;
     private Platform.WebWallpaper? _webWallpaper;
     private string? _wallpaperKey;
+    private bool _wallpaperPausedFor;
+
+    /// <summary>Freezes or resumes whichever live wallpaper is running, to match <c>WallpaperPaused</c>.</summary>
+    private void ApplyWallpaperPause()
+    {
+        _wallpaperPausedFor = _settings.WallpaperPaused;
+        if (_wallpaper != null) _wallpaper.Paused = _wallpaperPausedFor;
+        _webWallpaper?.SetPaused(_wallpaperPausedFor);
+    }
+
+    /// <summary>Pause or resume the live wallpaper, with a HUD; used by the tray, Controls tile and hotkey.</summary>
+    private void ToggleWallpaperPause()
+    {
+        if (!_settings.LiveWallpaper)
+        {
+            ShowHud(new Hud(HudIcon.Info, "No live wallpaper", Detail: "Turn one on first"));
+            return;
+        }
+        _settings.WallpaperPaused = !_settings.WallpaperPaused;
+        _settings.Save();
+        ApplyWallpaperPause();
+        ShowHud(new Hud(HudIcon.Info, _settings.WallpaperPaused ? "Wallpaper paused" : "Wallpaper playing"));
+    }
 
     private static SKRectI PrimaryWallpaperBounds()
     {
@@ -733,6 +758,8 @@ internal sealed class IslandApp : IDisposable
                     _wallpaper = new Services.WallpaperService(_settings.WallpaperSource, _settings.WallpaperPath);
             }
             _wallpaperKey = wallpaperKey;
+            // A freshly (re)created wallpaper must pick up the current pause state.
+            ApplyWallpaperPause();
         }
         // The chat overlay comes and goes with its switch in Settings.
         if (_settings.ChatOverlay && _chatOverlay == null) _chatOverlay = new ChatOverlay(_hub, _gfx);
@@ -781,6 +808,8 @@ internal sealed class IslandApp : IDisposable
             widget.Window.Settle(WidgetWindow.DesktopAnchor());
             _widgets.Add(widget);
         }
+        // Apply any click-through change (toggled from the right-click menu or the Widgets window).
+        foreach (var w in _widgets) w.SyncClickThrough();
     }
 
     /// <summary>The top-left of the first spot on the primary screen that no widget covers.</summary>
@@ -1167,6 +1196,31 @@ internal sealed class IslandApp : IDisposable
         _dim.Set(Math.Clamp(_dimFor, 0, 80) / 100f, Math.Clamp(_warmthFor, 0, 100) / 100f);
     }
 
+    private int _lastDim = 40;
+
+    /// <summary>Toggle software screen dimming on or off, remembering the last level. Used by the hotkey and Controls tile.</summary>
+    private void ToggleScreenDim()
+    {
+        if (_settings.ScreenDim > 0) { _lastDim = _settings.ScreenDim; _settings.ScreenDim = 0; }
+        else _settings.ScreenDim = _lastDim > 0 ? _lastDim : 40;
+        _settings.Save();
+        ApplyDim();
+        ShowHud(new Hud(HudIcon.Brightness, _settings.ScreenDim > 0 ? $"Screen dimmed {_settings.ScreenDim}%" : "Dim off",
+            _settings.ScreenDim > 0 ? _settings.ScreenDim / 100f : (float?)null), TimeSpan.FromSeconds(1.5));
+    }
+
+    /// <summary>Step the screen dim up or down (in %), clamped to 0–80, with a HUD. Used by the dim-up/dim-down hotkeys.</summary>
+    private void AdjustDim(int step)
+    {
+        var next = Math.Clamp(_settings.ScreenDim + step, 0, 80);
+        _settings.ScreenDim = next;
+        if (next > 0) _lastDim = next;
+        _settings.Save();
+        ApplyDim();
+        ShowHud(new Hud(HudIcon.Brightness, next > 0 ? $"Screen dimmed {next}%" : "Dim off",
+            next > 0 ? next / 100f : (float?)null), TimeSpan.FromSeconds(1.5));
+    }
+
     private void ToggleKeepAwake()
     {
         _settings.KeepAwake = !_settings.KeepAwake;
@@ -1411,6 +1465,10 @@ internal sealed class IslandApp : IDisposable
             case "sound-output": ScreenUnderCursor()?.View.OpenPanel("Controls:output"); break;
             case "mixer": ScreenUnderCursor()?.View.OpenPanel("Controls:mixer"); break;
             case "keep-awake": ToggleKeepAwake(); break;
+            case "screendim": ToggleScreenDim(); break;
+            case "dim-up": AdjustDim(10); break;
+            case "dim-down": AdjustDim(-10); break;
+            case "wallpaper-pause": ToggleWallpaperPause(); break;
             case "read-aloud": ReadAloud(); break;
             case "clipboard": ScreenUnderCursor()?.View.SearchClipboard(); break;
             case "profile":
@@ -1560,6 +1618,9 @@ internal sealed class IslandApp : IDisposable
         new("Settings…", () => OpenSettingsWindow(null)),
         new("Widgets…", () => OpenSettingsWindow("widgets")),
         new("Live wallpaper…", () => OpenSettingsWindow("wallpaper")),
+        .. (_settings.LiveWallpaper
+            ? new TrayMenuItem[] { new(_settings.WallpaperPaused ? "Resume wallpaper" : "Pause wallpaper", ToggleWallpaperPause) }
+            : Array.Empty<TrayMenuItem>()),
         new("Open settings file", () => { _settings.Save(); Open(Path.Combine(AppPaths.Folder, "settings.json")); }),
         new("Open log", () => Open(Log.FilePath)),
         TrayMenuItem.Separator,
@@ -1773,6 +1834,7 @@ internal sealed class IslandApp : IDisposable
                 }
                 _exports?.Sync();
                 if (_settings.ScreenDim != _dimFor || _settings.ScreenWarmth != _warmthFor) ApplyDim();
+                if (_settings.WallpaperPaused != _wallpaperPausedFor) ApplyWallpaperPause();
                 if (_reminderChimes > 0 && DateTime.Now >= _nextReminderChime)
                 {
                     // Opening the island answers it; otherwise it chimes again.
@@ -1882,7 +1944,11 @@ internal sealed class IslandApp : IDisposable
             // holds up the island, and none while it's animating unless one was just touched.
             var islandMs = work.Elapsed.TotalMilliseconds;
             var widgetsDrawn = 0;
-            var budget = animating ? 0 : 4;
+            // A few widgets a frame normally; even while the island animates, let one due widget through per
+            // frame (rotating, so all take turns) so a clock or CPU meter never freezes during a long
+            // animation — e.g. the theme drifting with album art while music plays. One extra widget a frame
+            // is cheap (its own swap chain) and keeps the island smooth.
+            var budget = animating ? 1 : 4;
             for (var i = 0; i < _widgets.Count; i++)
             {
                 var w = _widgets[(_nextWidget + i) % _widgets.Count];

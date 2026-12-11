@@ -106,6 +106,8 @@ internal sealed class DesktopWidget : IDisposable
         _ui = new Ui(hub.Theme, Focus, () => _focused);
         Window.Place(place.X, place.Y, WinW, WinH);
         (_placedW, _placedH) = (WinW, WinH);
+        _clickThrough = place.ClickThrough;
+        Window.SetClickThrough(_clickThrough);
         _surface = new CompositionSurface(gfx, Window.Handle, WinW, WinH);
         // Built-in tiles and skins that opt into Blur get Windows' acrylic; a plain skin stays fully transparent.
         _backdrop = _tile.Backdrop ? AcrylicBackdrop.Create(Window.Handle) : null;
@@ -159,6 +161,15 @@ internal sealed class DesktopWidget : IDisposable
             }, Checked: Place.Locked),
             new("Lock all widgets", () => LockAll(_hub.Settings, !_hub.Settings.DesktopWidgets.All(p => p.Locked)),
                 Checked: _hub.Settings.DesktopWidgets.All(p => p.Locked)),
+            // Let the desktop (icons, right-click menu) be used right under the widget. Once on, the widget
+            // stops taking the mouse — turn it back off from the Widgets window's "On desktop" page.
+            new("Click through", () =>
+            {
+                Place.ClickThrough = !Place.ClickThrough;
+                _clickThrough = Place.ClickThrough;
+                Window.SetClickThrough(Place.ClickThrough);
+                _hub.Settings.Save();
+            }, Checked: Place.ClickThrough),
             TrayMenuItem.Separator,
             new("Widgets…", () => _hub.OpenSettings("widgets:On desktop")),
             new("Remove from desktop", () =>
@@ -246,6 +257,16 @@ internal sealed class DesktopWidget : IDisposable
 
     private int _placedW, _placedH;
     private long _smallerSince;
+    private bool _clickThrough;
+
+    /// <summary>Applies the widget's click-through setting to its window when it changed (toggled from the
+    /// right-click menu or the Widgets window). Cheap no-op when already in sync; called each SyncWidgets tick.</summary>
+    public void SyncClickThrough()
+    {
+        if (_clickThrough == Place.ClickThrough) return;
+        _clickThrough = Place.ClickThrough;
+        Window.SetClickThrough(_clickThrough);
+    }
 
     public void Resize() => Resize(WinW, WinH);
 

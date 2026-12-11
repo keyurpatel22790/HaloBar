@@ -33,7 +33,12 @@ internal sealed class WebWallpaper : NativeWindow, IDisposable
     private Thread? _input;
     private volatile IntPtr _inputChild;
     private volatile bool _inputStop;
+    private volatile bool _paused;
     private bool _lDown;
+    private bool _readyPauseDone;
+    // While paused: the last live frame, painted on the host window so a suspended wallpaper looks frozen
+    // in place instead of going black.
+    private System.Drawing.Bitmap? _frozen;
 
     // NOT layered: WebView2 paints through a DirectComposition visual that a WS_EX_LAYERED window never
     // composites, so a layered host shows nothing but black. A plain child of Progman (what Lively uses for
@@ -116,6 +121,15 @@ internal sealed class WebWallpaper : NativeWindow, IDisposable
                 {
                     if (_interactive) StartForwarding();
                     ScheduleThumbCapture();
+                    // Honor a pause requested before the controller existed (app started with the wallpaper
+                    // already paused): apply it once. Wait ~1.5 s first so WebGL/canvas pages render a real
+                    // frame to freeze on, instead of capturing the still-black page right after load.
+                    if (_paused && !_readyPauseDone)
+                    {
+                        _readyPauseDone = true;
+                        new Thread(() => { Thread.Sleep(1500); _post(() => { if (_paused && !_disposed) ApplyPause(true); }); })
+                        { IsBackground = true, Name = "HaloBar wallpaper start-pause" }.Start();
+                    }
                 };
             }
             catch (Exception ex) { Log.Write($"Web wallpaper navigate: {ex.Message}"); }
@@ -145,6 +159,8 @@ internal sealed class WebWallpaper : NativeWindow, IDisposable
                 try
                 {
                     if (_inputChild == IntPtr.Zero) { _inputChild = FindInputChild(); if (_inputChild == IntPtr.Zero) continue; }
+                    // Paused: the wallpaper must stop reacting to the cursor.
+                    if (_paused) { ReleaseButtons(); continue; }
                     if (!DesktopInFront()) { ReleaseButtons(); continue; }
                     GetCursorPos(out var p);
                     if (p.X < _bounds.Left || p.X >= _bounds.Right || p.Y < _bounds.Top || p.Y >= _bounds.Bottom) { ReleaseButtons(); continue; }
@@ -179,6 +195,83 @@ internal sealed class WebWallpaper : NativeWindow, IDisposable
         var buf = new char[48];
         var n = GetClassNameW(h, buf, buf.Length);
         return new string(buf, 0, Math.Max(0, n)).StartsWith("HaloBar.", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Pause/resume the web wallpaper. On pause we capture the current frame, paint it on the host window,
+    /// then hide and SUSPEND the WebView2 — that stops it compositing and running requestAnimationFrame /
+    /// WebGL, so the GPU is released (the whole point: a paused wallpaper must not keep the GPU busy while a
+    /// game runs). The painted frame keeps it looking frozen in place rather than going black. Resume
+    /// un-suspends and shows the live view again. Interaction is already off whenever _paused.
+    /// </summary>
+    public void SetPaused(bool paused)
+    {
+        _paused = paused;
+        _post(() => ApplyPause(paused));
+    }
+
+    /// <summary>Applies the pause/resume on the window thread. No-ops until the controller exists; the first
+    /// NavigationCompleted re-applies a pause requested before then, so a wallpaper started paused still freezes.</summary>
+    private void ApplyPause(bool paused)
+    {
+        if (_disposed || _view is not { } view || view.CoreWebView2 is not { } web) return;
+        try
+        {
+            if (paused)
+            {
+                var frame = CaptureFrame();
+                if (frame != null) { _frozen?.Dispose(); _frozen = frame; }
+                view.IsVisible = false;   // stop compositing (GPU) and mark the page hidden
+                // Ask WebView2 to trim its footprint while backgrounded — releases caches and some memory.
+                try { web.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; } catch { }
+                PaintFrozen();            // show the last frame so it looks frozen, not black
+                // Suspend frees the renderer's CPU/GPU entirely. Best-effort: it is declined while a
+                // download/connection is active, but IsVisible=false already stopped the heavy work.
+                web.TrySuspendAsync().ContinueWith(t =>
+                {
+                    if (t.IsFaulted) _post(() => Log.Write($"Web wallpaper suspend: {t.Exception?.GetBaseException().Message}"));
+                });
+                Log.Write("Web wallpaper: paused (hidden + suspended, GPU released)");
+            }
+            else
+            {
+                try { web.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
+                web.Resume();
+                view.IsVisible = true;    // live view composites back over the frozen frame
+                _frozen?.Dispose(); _frozen = null;
+                Log.Write("Web wallpaper: resumed");
+            }
+        }
+        catch (Exception ex) { Log.Write($"Web wallpaper pause: {ex.Message}"); }
+    }
+
+    /// <summary>Grab the wallpaper's current pixels (its DirectComposition content) into a bitmap, for a freeze frame.</summary>
+    private System.Drawing.Bitmap? CaptureFrame()
+    {
+        try
+        {
+            int w = _bounds.Width, h = _bounds.Height;
+            if (w < 2 || h < 2) return null;
+            var bmp = new System.Drawing.Bitmap(w, h);
+            using var g = System.Drawing.Graphics.FromImage(bmp);
+            var hdc = g.GetHdc();
+            PrintWindow(Handle, hdc, PW_RENDERFULLCONTENT);
+            g.ReleaseHdc(hdc);
+            return bmp;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Blit the frozen frame onto the host window (shown once the live view is hidden on pause).</summary>
+    private void PaintFrozen()
+    {
+        var bmp = _frozen;
+        if (bmp == null) return;
+        var hdc = GetDC(Handle);
+        if (hdc == IntPtr.Zero) return;
+        try { using var g = System.Drawing.Graphics.FromHdc(hdc); g.DrawImageUnscaled(bmp, 0, 0); }
+        catch { }
+        finally { ReleaseDC(Handle, hdc); }
     }
 
     private void Button(int vk, ref bool was, uint down, uint up, int mask, IntPtr lParam)
@@ -349,6 +442,7 @@ internal sealed class WebWallpaper : NativeWindow, IDisposable
         if (msg == WM_TIMER && wParam == (IntPtr)1 && !_disposed)
         {
             DesktopLayer.KeepBehindIcons(Handle);
+            if (_paused) PaintFrozen(); // keep the freeze frame up if Explorer repainted the desktop
             return IntPtr.Zero;
         }
         return null;
@@ -362,6 +456,7 @@ internal sealed class WebWallpaper : NativeWindow, IDisposable
         _input?.Join(200);
         try { _view?.Close(); } catch { }
         _view = null;
+        _frozen?.Dispose(); _frozen = null;
         base.Dispose();
     }
 }

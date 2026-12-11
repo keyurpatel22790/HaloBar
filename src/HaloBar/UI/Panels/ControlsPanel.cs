@@ -146,6 +146,8 @@ internal sealed class ControlsPanel : Panel
             ("Quiet", Icons.Bell, Hub.Settings.DoNotDisturb, Hub.ToggleDoNotDisturb),
             ("Sharing", Icons.Screen, Hub.Settings.ShowInSharing, Hub.ToggleSharing),
             ("Awake", Icons.Cup, Hub.Settings.KeepAwake, Hub.ToggleKeepAwake),
+            ("Dim", Icons.Sun, Hub.Settings.ScreenDim > 0, Hub.ToggleScreenDim),
+            ("Wallpaper", Icons.Screen, Hub.Settings.LiveWallpaper ? !Hub.Settings.WallpaperPaused : (bool?)null, Hub.ToggleWallpaperPause),
         };
         // Five switches to a page, in a sliding carousel like Home, so each stays big enough to read.
         const float gap = 6;

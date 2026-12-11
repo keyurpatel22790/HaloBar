@@ -20,6 +20,9 @@ internal sealed partial class SettingsWindow
 
     private readonly Dictionary<string, SKImage?> _wallThumbs = new();
 
+    /// <summary>The "paste a direct video link" box on the Add page; created on first draw, Enter or "Use" sets it.</summary>
+    private TextField? _wallpaperUrl;
+
     private List<WallPage> WallpaperPages() => [new("Library", "LIVE WALLPAPER", "library"), new("Add your own", "MORE", "add")];
     private string? WallpaperHeading(int i) => WallpaperPages().ElementAtOrDefault(i)?.Heading;
 
@@ -103,13 +106,22 @@ internal sealed partial class SettingsWindow
     {
         y = DrawHeader("Use your own video, image, GIF, web page or a folder of images.",
             "What you pick turns on right away and joins the Library so you can switch back any time.", left, y, width);
+
+        // Direct video link: paste a .mp4/.webm/.mov URL and it streams straight in as the wallpaper.
+        _wallpaperUrl ??= new TextField("Paste a direct video link (.mp4, .webm, .mov)", UseWallpaperUrl);
+        _ui.Text("OR PASTE A VIDEO LINK", left, y + 10, width, 10.5f, Theme.Weight.SemiBold, _hub.Theme.Dim);
+        y += 24;
+        var useW = _ui.Measure("Use", 12) + 22;
+        var fieldRect = new SKRect(left, y, left + width - useW - 12, y + 32);
+        _ui.Field(_wallpaperUrl, fieldRect, 12.5f);
+        _ui.Chip(fieldRect.Right + 12, fieldRect.MidY, "Use", () => UseWallpaperUrl(_wallpaperUrl.Text), accent: true);
+        y = fieldRect.Bottom + 20;
+
+        // Lively-style: just pick a file or a folder — HaloBar works out the kind for you.
         var cards = new List<WallCard>
         {
-            Pick("video", "Video", "An MP4, MKV, WebM or MOV, looped behind your icons."),
-            Pick("web", "Web page", "A folder with an index.html — HTML, CSS and JS, Lively-style."),
-            Pick("gif", "GIF", "An animated GIF, looped."),
-            Pick("slideshow", "Slideshow", "A folder of images, changing every 20 seconds."),
-            Pick("image", "Image", "A single still picture."),
+            Pick("file", "Choose a file", "A video, GIF or image — HaloBar picks the right kind for you."),
+            Pick("folder", "Choose a folder", "A web wallpaper folder (index.html), or a folder of images for a slideshow."),
         };
         return DrawWallpaperCards(cards, left, y, width, view);
     }
@@ -264,6 +276,34 @@ internal sealed partial class SettingsWindow
         using var fill = new SKPaint { IsAntialias = true, Color = SKColors.White.WithAlpha(230) };
         switch (source)
         {
+            case "file":
+                // A document with a folded corner and a couple of text lines.
+                using (var doc = new SKPath())
+                {
+                    doc.MoveTo(cx - s * 0.7f, cy - s);
+                    doc.LineTo(cx + s * 0.3f, cy - s);
+                    doc.LineTo(cx + s * 0.7f, cy - s * 0.6f);
+                    doc.LineTo(cx + s * 0.7f, cy + s);
+                    doc.LineTo(cx - s * 0.7f, cy + s);
+                    doc.Close();
+                    c.DrawPath(doc, stroke);
+                }
+                c.DrawLine(cx - s * 0.35f, cy - s * 0.1f, cx + s * 0.4f, cy - s * 0.1f, stroke);
+                c.DrawLine(cx - s * 0.35f, cy + s * 0.35f, cx + s * 0.4f, cy + s * 0.35f, stroke);
+                break;
+            case "folder":
+                using (var fdr = new SKPath())
+                {
+                    fdr.MoveTo(cx - s, cy - s * 0.5f);
+                    fdr.LineTo(cx - s * 0.2f, cy - s * 0.5f);
+                    fdr.LineTo(cx, cy - s * 0.85f);
+                    fdr.LineTo(cx + s, cy - s * 0.85f);
+                    fdr.LineTo(cx + s, cy + s * 0.7f);
+                    fdr.LineTo(cx - s, cy + s * 0.7f);
+                    fdr.Close();
+                    c.DrawPath(fdr, stroke);
+                }
+                break;
             case "video":
                 c.DrawRoundRect(new SKRect(cx - s, cy - s * 0.7f, cx + s, cy + s * 0.7f), 4, 4, stroke);
                 using (var tri = new SKPath())
@@ -397,14 +437,32 @@ internal sealed partial class SettingsWindow
         Dirty = true;
     }
 
+    /// <summary>Set a live video wallpaper from a direct http(s) URL (Media Foundation streams it). Ignores blanks and non-URLs.</summary>
+    private void UseWallpaperUrl(string raw)
+    {
+        var url = raw.Trim();
+        if (url.Length == 0) return;
+        // Needs a real http(s) link; leave the text in place so the user can fix a typo.
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            return;
+        _wallpaperUrl?.Clear();
+        if (_focused == _wallpaperUrl) EndTyping();
+        SetWallpaper("video", url);
+    }
+
     private void PickWallpaper(string source)
     {
         var s = _hub.Settings;
-        if (source is "web" or "slideshow")
-            FolderPicker.Pick(source == "web" ? "Choose a web wallpaper folder (with index.html)" : "Choose a slideshow folder",
-                s.WallpaperPath, folder => SetWallpaper(source, folder));
+        if (source is "folder" or "web" or "slideshow")
+            FolderPicker.Pick("Choose a wallpaper folder (a web wallpaper's index.html, or images for a slideshow)",
+                s.WallpaperPath, folder =>
+                {
+                    // index.html → a Lively-style web wallpaper; otherwise a folder of images → slideshow.
+                    var kind = File.Exists(Path.Combine(folder, "index.html")) ? "web" : "slideshow";
+                    SetWallpaper(kind, folder);
+                });
         else
-            FolderPicker.PickFile(source switch { "video" => "Choose a video", "gif" => "Choose a GIF", _ => "Choose an image" }, file =>
+            FolderPicker.PickFile("Choose a video, GIF or image", file =>
             {
                 var ext = Path.GetExtension(file).ToLowerInvariant();
                 var kind = ext == ".gif" ? "gif"
@@ -413,14 +471,21 @@ internal sealed partial class SettingsWindow
             });
     }
 
-    /// <summary>Puts "source|path" at the front of the recents, newest first, deduped and capped. Swaps the list by reference so the drawing thread never sees it half-changed.</summary>
+    /// <summary>
+    /// Adds "source|path" to the Library the first time it's used. Re-selecting a wallpaper that's already
+    /// there leaves the order untouched — the gallery keeps its places instead of jumping the chosen one to
+    /// the top. New ones go to the front, capped. Swaps the list by reference so the drawing thread never
+    /// sees it half-changed.
+    /// </summary>
     private void AddRecent(string source, string path)
     {
         var entry = source + "|" + path;
-        var list = _hub.Settings.WallpaperRecents.Where(e => !e.Equals(entry, StringComparison.OrdinalIgnoreCase)).ToList();
-        list.Insert(0, entry);
-        while (list.Count > 10) list.RemoveAt(list.Count - 1);
-        _hub.Settings.WallpaperRecents = list;
+        var list = _hub.Settings.WallpaperRecents;
+        if (list.Any(e => e.Equals(entry, StringComparison.OrdinalIgnoreCase))) return; // already there — keep its place
+        var next = new List<string> { entry };
+        next.AddRange(list);
+        while (next.Count > 10) next.RemoveAt(next.Count - 1);
+        _hub.Settings.WallpaperRecents = next;
     }
 
     private void RemoveRecent(string source, string path)
@@ -443,6 +508,16 @@ internal sealed partial class SettingsWindow
         "web" => "Web page", "slideshow" => "Slideshow", _ => "Wallpaper",
     };
 
-    private static string WallpaperName(string source, string path) =>
-        source == "aurora" ? "Aurora" : path.Length == 0 ? WallpaperKind(source) : Path.GetFileName(path.TrimEnd('\\', '/'));
+    private static string WallpaperName(string source, string path)
+    {
+        if (source == "aurora") return "Aurora";
+        if (path.Length == 0) return WallpaperKind(source);
+        // A streamed video link: show its file name and host rather than a messy raw URL.
+        if (path.StartsWith("http", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(path, UriKind.Absolute, out var u))
+        {
+            var file = Path.GetFileName(u.AbsolutePath.TrimEnd('/'));
+            return file.Length > 0 ? $"{file} · {u.Host}" : $"Video link · {u.Host}";
+        }
+        return Path.GetFileName(path.TrimEnd('\\', '/'));
+    }
 }

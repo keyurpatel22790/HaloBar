@@ -16,6 +16,8 @@ internal sealed class WallpaperService : IDisposable
     private readonly string _source, _path;
     private readonly Thread _thread;
     private volatile bool _stop;
+    /// <summary>Frozen in place: stop advancing frames so the last one stays on screen (saves CPU/GPU).</summary>
+    public volatile bool Paused;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     public WallpaperService(string source, string path)
@@ -47,6 +49,14 @@ internal sealed class WallpaperService : IDisposable
             {
                 try
                 {
+                    // Paused: don't advance the content, so the last blitted frame stays frozen on screen.
+                    // Still keep our place under the icons, and idle a little slower to save power.
+                    if (Paused)
+                    {
+                        if (frames++ % 20 == 0) window.KeepBehindIcons();
+                        Thread.Sleep(100);
+                        continue;
+                    }
                     if (content.Frame(_clock.Elapsed.TotalSeconds) is { } frame)
                     {
                         window.Blit(frame);

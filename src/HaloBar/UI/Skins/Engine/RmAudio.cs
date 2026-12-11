@@ -1,3 +1,4 @@
+using NAudio.CoreAudioApi;
 using NAudio.Dsp;
 using NAudio.Wave;
 
@@ -14,12 +15,14 @@ internal static class RmAudio
     private static readonly object Gate = new();
     private static readonly float[] Samples = new float[Ring];
     private static int _write;
-    private static long _lastData, _lastUse;
+    private static long _lastData, _lastUse, _lastStart;
     private static WasapiLoopbackCapture? _capture;
     private static Timer? _idle;
     private static int _rate = 48000;
     private static float _rms, _peak;
     private static bool _failed;
+    // Diagnostic gate for the hung-capture watchdog; set false to observe raw loopback resume behaviour.
+    internal static bool Watchdog = true;
 
     // The last spectrum, reused by every band measure in the same moment.
     private static long _fftAt = -1000;
@@ -65,10 +68,12 @@ internal static class RmAudio
             var capture = new WasapiLoopbackCapture();
             _rate = capture.WaveFormat.SampleRate;
             capture.DataAvailable += (_, e) => Take(capture.WaveFormat, e.Buffer, e.BytesRecorded);
-            capture.RecordingStopped += (_, _) => { };
+            capture.RecordingStopped += (_, a) => OnStopped(capture, a);
             capture.StartRecording();
             _capture = capture;
-            _idle ??= new Timer(_ => StopIfIdle(), null, 3000, 3000);
+            _lastStart = Environment.TickCount64;
+            _idle ??= new Timer(_ => Tick(), null, 1000, 1000);
+            Log.Write("Skins: AUDIO capture started (loopback) for visualizers");
         }
         catch (Exception ex)
         {
@@ -77,12 +82,72 @@ internal static class RmAudio
         }
     }
 
-    private static void StopIfIdle()
+    /// <summary>
+    /// The loopback stopped on its own: the audio device was reset or its format changed, or the
+    /// render session was torn down when playback paused/stopped. The capture object is now dead,
+    /// so drop it — the next measure recreates a fresh one. An unexpected stop is not permanent, so
+    /// we do NOT set <see cref="_failed"/>. Without this the dead capture lingered (non-null) and the
+    /// visualizer never came back after audio resumed.
+    /// </summary>
+    private static void OnStopped(WasapiLoopbackCapture cap, StoppedEventArgs a)
     {
-        if (_capture == null || Environment.TickCount64 - _lastUse < 5000) return;
-        try { _capture.StopRecording(); _capture.Dispose(); } catch { }
-        _capture = null;
-        lock (Gate) Array.Clear(Samples);
+        // Log only an unexpected stop (an error from the audio stack); our own idle/watchdog stops are quiet.
+        if (a.Exception != null) Log.Write($"Skins: AUDIO capture stopped unexpectedly: {a.Exception.Message}");
+        try { cap.Dispose(); } catch { }
+        lock (Work)
+        {
+            if (ReferenceEquals(_capture, cap))
+            {
+                _capture = null;
+                lock (Gate) Array.Clear(Samples);
+            }
+        }
+    }
+
+    private static void Tick()
+    {
+        WasapiLoopbackCapture? toStop = null;
+        var restart = false;
+        lock (Work)
+        {
+            if (_capture == null) return;
+            var now = Environment.TickCount64;
+            // Idle: no skin has asked for sound for a while — release the device.
+            if (now - _lastUse >= 5000) { toStop = _capture; _capture = null; lock (Gate) Array.Clear(Samples); }
+            // Watchdog: a skin is actively asking for sound, the capture has had time to settle, yet
+            // no samples have arrived for a while AND the speakers are actually outputting audio. That
+            // means the loopback is hung or the default device changed — a known failure after a song is
+            // paused and restarted: the event-driven loopback stops firing and never resumes, so the
+            // visualizer stays dead. We check the endpoint's own output meter (independent of our
+            // capture) so a genuinely paused/silent song does NOT churn the device — only a real hang
+            // triggers a fresh capture.
+            else if (Watchdog && now - _lastStart > 1500 && now - _lastData > 1500 && EndpointActive())
+            {
+                toStop = _capture; _capture = null; lock (Gate) Array.Clear(Samples); restart = true;
+            }
+        }
+        if (toStop != null) { try { toStop.StopRecording(); toStop.Dispose(); } catch { } }
+        if (restart) Log.Write("Skins: AUDIO capture was hung (speakers active, no capture data) — restarting");
+    }
+
+    /// <summary>
+    /// True when the default playback device is currently outputting sound, read from the endpoint's
+    /// own peak meter — independent of our loopback capture, so it tells us whether audio is really
+    /// playing even when the capture has stopped delivering.
+    /// </summary>
+    private static float _lastPeak;
+    private static bool EndpointActive()
+    {
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            using var dev = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            // One sample can read 0 between buffers even while playing; remember a recent non-zero peak.
+            var p = dev.AudioMeterInformation.MasterPeakValue;
+            if (p > _lastPeak) _lastPeak = p; else _lastPeak *= 0.6f;
+            return _lastPeak > 0.0005f;
+        }
+        catch { return false; }
     }
 
     /// <summary>Mixes a captured block to mono into the ring, and notes its level.</summary>

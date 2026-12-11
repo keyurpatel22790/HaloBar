@@ -102,5 +102,5 @@ internal sealed class ProfileService(AppSettings settings, ControlsService contr
         return saved[(i + 1) % saved.Length];
     }
 
-    private static DesktopWidgetPlace Copy(DesktopWidgetPlace p) => new() { Tile = p.Tile, X = p.X, Y = p.Y, Wide = p.Wide, Opacity = p.Opacity, Scale = p.Scale };
+    private static DesktopWidgetPlace Copy(DesktopWidgetPlace p) => new() { Tile = p.Tile, X = p.X, Y = p.Y, Wide = p.Wide, Opacity = p.Opacity, Scale = p.Scale, Locked = p.Locked, ClickThrough = p.ClickThrough, SkinWidth = p.SkinWidth };
 }

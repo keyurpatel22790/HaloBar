@@ -490,16 +490,21 @@ internal sealed partial class SettingsWindow
             var switchX = row.Right - 16 - removeW - 70;
             _ui.Text("Locked", switchX - 10, row.MidY + 4.5f, 56, 12, Theme.Weight.Regular, theme.Dim, SKTextAlign.Right);
             _ui.Switch(switchX, row.MidY, p.Locked, () => { p.Locked = !p.Locked; _hub.Settings.Save(); Dirty = true; });
+            // Click-through: the widget ignores the mouse so the desktop under it stays usable. This is the
+            // reliable way to turn it back off, since once it's on the widget's own right-click can't be reached.
+            var throughX = switchX - 150;
+            _ui.Text("Through", throughX - 10, row.MidY + 4.5f, 62, 12, Theme.Weight.Regular, theme.Dim, SKTextAlign.Right);
+            _ui.Switch(throughX, row.MidY, p.ClickThrough, () => { p.ClickThrough = !p.ClickThrough; _hub.Settings.Save(); Dirty = true; });
             if (!p.Tile.StartsWith("skin:", StringComparison.OrdinalIgnoreCase))
             {
                 // Tiles can be wide on the desktop too; the window is rebuilt at its new size.
-                var wideX = switchX - 140;
+                var wideX = throughX - 140;
                 _ui.Text("Wide", wideX - 10, row.MidY + 4.5f, 50, 12, Theme.Weight.Regular, theme.Dim, SKTextAlign.Right);
                 _ui.Switch(wideX, row.MidY, p.Wide, () =>
                 {
                     var all = _hub.Settings.DesktopWidgets;
                     var at = all.IndexOf(p);
-                    if (at >= 0) all[at] = new DesktopWidgetPlace { Tile = p.Tile, X = p.X, Y = p.Y, Wide = !p.Wide, Opacity = p.Opacity, Scale = p.Scale, Locked = p.Locked };
+                    if (at >= 0) all[at] = new DesktopWidgetPlace { Tile = p.Tile, X = p.X, Y = p.Y, Wide = !p.Wide, Opacity = p.Opacity, Scale = p.Scale, Locked = p.Locked, ClickThrough = p.ClickThrough };
                     _hub.Settings.Save();
                     Dirty = true;
                 });

@@ -277,6 +277,8 @@ internal sealed class AppSettings
     public List<string> WallpaperRecents { get; set; } = [];
     /// <summary>Forward the desktop cursor to a web wallpaper, so interactive ones respond (only while the desktop is in front).</summary>
     public bool WallpaperInteractive { get; set; } = true;
+    /// <summary>Paused: the live wallpaper is frozen in place and stops reacting to the mouse (saves CPU/GPU). Resume to continue.</summary>
+    public bool WallpaperPaused { get; set; }
     public string ChatBackground { get; set; } = "#0B0B0C";
     public int ChatOpacity { get; set; } = 92;
     public string ChatTextColor { get; set; } = "#F5F5F7";
@@ -391,6 +393,9 @@ internal sealed class DesktopWidgetPlace
     public float Scale { get; set; } = 1f;
     /// <summary>Locked in place: dragging doesn't move it (clicks on it still work).</summary>
     public bool Locked { get; set; }
+    /// <summary>Click-through: the widget ignores the mouse entirely, so the desktop under it (icons,
+    /// right-click menu) is fully usable. Turn it off (from the Widgets window) to move/use the widget again.</summary>
+    public bool ClickThrough { get; set; }
     /// <summary>A skin drawn at this width (DIPs) instead of its own: visualizers can span the screen. 0 = its own.</summary>
     public double SkinWidth { get; set; }
 }

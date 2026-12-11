@@ -41,6 +41,20 @@ internal sealed class WidgetWindow : NativeWindow
     public void Place(int x, int y, int width, int height) =>
         SetWindowPos(Handle, HWND_BOTTOM, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
+    /// <summary>
+    /// Click-through: when on, the window ignores the mouse (WS_EX_TRANSPARENT) so every click falls through
+    /// to the desktop beneath — icons and the desktop right-click menu work right under the widget. Off again,
+    /// the widget takes the mouse back (drag, buttons). It's already layered, so transparent = click-through.
+    /// </summary>
+    public void SetClickThrough(bool on)
+    {
+        var style = (long)GetWindowLongPtrW(Handle, GWL_EXSTYLE);
+        var next = on ? style | WS_EX_TRANSPARENT : style & ~(long)WS_EX_TRANSPARENT;
+        if (next == style) return;
+        SetWindowLongPtrW(Handle, GWL_EXSTYLE, new IntPtr(next));
+        SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | 0x20u /* SWP_FRAMECHANGED */);
+    }
+
     public RECT Rect
     {
         get
@@ -66,8 +80,36 @@ internal sealed class WidgetWindow : NativeWindow
                 new() { X = r.Left + inset, Y = r.Top + inset }, new() { X = r.Right - inset, Y = r.Top + inset },
                 new() { X = r.Left + inset, Y = r.Bottom - inset }, new() { X = r.Right - inset, Y = r.Bottom - inset },
             ];
-            return points.All(p => WindowFromPoint(p) != Handle);
+            // Covered only when a genuine other app's window sits over every sample point. What does NOT
+            // count: the desktop shell (icon host, list view, Progman, a WorkerW); HaloBar's own windows;
+            // and the live wallpaper, which runs in a WebView2 child process of HaloBar (its Chromium window
+            // is a separate, unparented top-level window that sits high in the HWND z-order yet is composited
+            // behind everything). This matters most for a click-through widget: it's WS_EX_TRANSPARENT, so
+            // WindowFromPoint looks straight past it to whatever is beneath — the shell or the wallpaper —
+            // which must never be mistaken for something covering it, or it would stop redrawing for good.
+            foreach (var p in points)
+                if (!PointBlocked(p)) return false;
+            return true;
         }
+    }
+
+    /// <summary>Whether a genuine other app's window (not us, our children, or the desktop shell) is over this point.</summary>
+    private bool PointBlocked(POINT p)
+    {
+        var top = WindowFromPoint(p);
+        if (top == IntPtr.Zero || top == Handle) return false;
+        if (ClassOf(top) is "SHELLDLL_DefView" or "SysListView32" or "Progman" or "WorkerW") return false; // the desktop
+        if (ClassOf(GetAncestor(top, 2 /* GA_ROOT */)).StartsWith("HaloBar.", StringComparison.Ordinal)) return false; // our own windows
+        GetWindowThreadProcessId(top, out var pid);
+        if (OwnProcessTree.IsOursOrWebView(pid)) return false; // us, our children, or any WebView2 (the live wallpaper)
+        return true;
+    }
+
+    private static string ClassOf(IntPtr h)
+    {
+        var name = new char[64];
+        var length = GetClassNameW(h, name, name.Length);
+        return new string(name, 0, Math.Max(0, length));
     }
 
     /// <summary>Pointer position relative to the window, in pixels, or null when it's elsewhere.</summary>
@@ -303,4 +345,92 @@ internal sealed class WidgetWindow : NativeWindow
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowW(string? className, string? windowName);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
     private const uint GW_HWNDPREV = 3;
+}
+
+/// <summary>
+/// Which processes a desktop widget must treat as "not a covering window": HaloBar itself, processes it
+/// spawned, and every WebView2 host process (msedgewebview2.exe). The live web wallpaper runs in WebView2,
+/// and its Chromium window is a separate top-level window composited behind everything — yet it sits high
+/// in the HWND z-order and, because WebView2 keeps its browser process alive across HaloBar restarts, it
+/// isn't even a child of the current HaloBar. So a widget (especially a click-through one, which is
+/// transparent to WindowFromPoint) would mistake the wallpaper for an app covering it and stop redrawing.
+/// Treating any WebView2 process as ours fixes that; the only cost is that a widget hidden behind some
+/// other app's embedded web view keeps drawing — harmless, and rare.
+/// The set is rebuilt at most about twice a second from a process snapshot — cheap at this cadence.
+/// </summary>
+internal static class OwnProcessTree
+{
+    public static readonly uint SelfPid = (uint)Environment.ProcessId;
+    private static readonly object Sync = new();
+    private static HashSet<uint> _ignore = [];
+    private static long _builtAt;
+
+    /// <summary>Whether <paramref name="pid"/> is HaloBar, a process it spawned, or a WebView2 host (the wallpaper).</summary>
+    public static bool IsOursOrWebView(uint pid)
+    {
+        if (pid == 0) return false;
+        if (pid == SelfPid) return true;
+        lock (Sync)
+        {
+            if (_builtAt == 0 || Environment.TickCount64 - _builtAt > 2000) Rebuild();
+            return _ignore.Contains(pid);
+        }
+    }
+
+    private static void Rebuild()
+    {
+        _builtAt = Environment.TickCount64;
+        var set = new HashSet<uint>();
+        try
+        {
+            var snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap == new IntPtr(-1)) { _ignore = set; return; }
+            try
+            {
+                var parent = new Dictionary<uint, uint>();
+                var entry = new PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32>() };
+                if (Process32FirstW(snap, ref entry))
+                    do
+                    {
+                        parent[entry.th32ProcessID] = entry.th32ParentProcessID;
+                        // Any embedded web view: the live wallpaper is one, and it may not be parented to us.
+                        if (string.Equals(entry.szExeFile, "msedgewebview2.exe", StringComparison.OrdinalIgnoreCase))
+                            set.Add(entry.th32ProcessID);
+                    }
+                    while (Process32NextW(snap, ref entry));
+                // Also everything whose chain of parents reaches HaloBar (the web drawer, any child tools).
+                foreach (var pid in parent.Keys)
+                {
+                    var p = pid;
+                    for (var guard = 0; guard < 64 && p != 0; guard++)
+                    {
+                        if (!parent.TryGetValue(p, out var par) || par == p) break;
+                        if (par == SelfPid) { set.Add(pid); break; }
+                        p = par;
+                    }
+                }
+            }
+            finally { CloseHandle(snap); }
+        }
+        catch { /* best effort: an empty set just risks the wallpaper briefly reading as a covering window */ }
+        _ignore = set;
+    }
+
+    private const uint TH32CS_SNAPPROCESS = 2;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32
+    {
+        public uint dwSize, cntUsage, th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID, cntThreads, th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32FirstW(IntPtr snapshot, ref PROCESSENTRY32 entry);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32NextW(IntPtr snapshot, ref PROCESSENTRY32 entry);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr h);
 }

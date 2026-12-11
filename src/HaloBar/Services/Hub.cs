@@ -59,6 +59,10 @@ internal sealed class Hub
     public required Action ToggleSharing { get; init; }
     /// <summary>Keeps the screen awake on or off, and says so.</summary>
     public required Action ToggleKeepAwake { get; init; }
+    /// <summary>Dims the screen on or off (software dimming), and says so.</summary>
+    public required Action ToggleScreenDim { get; init; }
+    /// <summary>Pauses or resumes the live wallpaper, and says so.</summary>
+    public required Action ToggleWallpaperPause { get; init; }
     public required int ApiPort { get; init; }
     /// <summary>The process name of the app in front, kept current by the frame loop.</summary>
     public string FrontApp { get; set; } = "";
