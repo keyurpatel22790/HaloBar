@@ -16,6 +16,17 @@ internal sealed class DateTile(Hub hub) : Tile(hub)
         ui.Text(now.ToString("MMMM yyyy"), t.Left + 14, t.Top + 92, t.Width - 28, 11.5f, Theme.Weight.Regular, Theme.Dim);
         if (Hub.Calendar.Next is { } e && e.Start.Date == now.Date)
             ui.Text($"{e.Start:HH:mm} {e.Title}", t.Left + 14, t.Bottom - 12, t.Width - 28, 10.5f, Theme.Weight.Regular, Theme.Dim);
+        else
+        {
+            // No event today: a quiet "year so far" bar fills the lower space. The label only shows on a
+            // taller tile so it can never crowd the month line on a short one.
+            var doy = now.DayOfYear;
+            var total = DateTime.IsLeapYear(now.Year) ? 366 : 365;
+            var tall = t.Height > 122;
+            if (tall) ui.Text($"Day {doy} of {total}", t.Left + 14, t.Bottom - 24, t.Width - 28, 9.5f, Theme.Weight.Regular, Theme.Faint);
+            var barTop = tall ? t.Bottom - 16 : t.Bottom - 11;
+            ui.Bar(new SKRect(t.Left + 14, barTop, t.Right - 14, barTop + 3), (float)doy / total, Theme.Accent);
+        }
     }
 }
 
@@ -63,11 +74,13 @@ internal sealed class WeatherTile : Tile
         }
         var text = colourful ? SKColors.White : Theme.Text;
         var dim = colourful ? SKColors.White.WithAlpha(200) : Theme.Dim;
+        // Stack from the top with tight, even spacing so nothing collides when the tile is short
+        // (the city used to be pinned to the bottom and overlapped the H/L line).
         Icons.Weather(ui.Canvas, t.Right - 28, t.Top + 28, 30, w.Code, !w.IsDay, text, colourful);
-        ui.Text($"{Math.Round(w.Temperature)}°", t.Left + 14, t.Top + 66, t.Width - 28, 34, Theme.Weight.Bold, text);
-        ui.Text(w.Describe(), t.Left + 14, t.Top + 86, t.Width - 28, 11.5f, Theme.Weight.SemiBold, text);
-        ui.Text($"H {Math.Round(w.High)}°  L {Math.Round(w.Low)}°", t.Left + 14, t.Top + 103, t.Width - 28, 10.5f, Theme.Weight.Regular, dim);
-        ui.Text(w.Place, t.Left + 14, t.Bottom - 12, t.Width - 28, 10.5f, Theme.Weight.Regular, dim);
+        ui.Text($"{Math.Round(w.Temperature)}°", t.Left + 14, t.Top + 60, t.Width - 28, 32, Theme.Weight.Bold, text);
+        ui.Text(w.Describe(), t.Left + 14, t.Top + 81, t.Width - 28, 11.5f, Theme.Weight.SemiBold, text);
+        ui.Text($"H {Math.Round(w.High)}°  L {Math.Round(w.Low)}°", t.Left + 14, t.Top + 98, t.Width - 28, 10.5f, Theme.Weight.Regular, dim);
+        ui.Text(w.Place, t.Left + 14, t.Top + 115, t.Width - 28, 10.5f, Theme.Weight.SemiBold, colourful ? SKColors.White.WithAlpha(220) : Theme.Accent);
     }
 }
 
@@ -80,7 +93,8 @@ internal sealed class StatsTile(Hub hub) : Tile(hub)
     {
         Hub.Stats.Touch();
         var s = Hub.Stats.Snapshot;
-        var y = t.Top + 22;
+        Heading(ui, t, "System");
+        var y = t.Top + 36;
         foreach (var (label, value, detail) in new[]
                  {
                      ("CPU", s.Cpu, s.CpuTemp is { } ct ? $"{Prefs.Temp(ct)} · {s.Cpu:P0}" : $"{s.Cpu:P0}"),
@@ -91,7 +105,7 @@ internal sealed class StatsTile(Hub hub) : Tile(hub)
             ui.Text(label, t.Left + 12, y, 40, 10.5f, Theme.Weight.SemiBold, Theme.Dim);
             ui.Text(detail, t.Right - 12, y, t.Width - 50, 10.5f, Theme.Weight.SemiBold, Theme.Text, SKTextAlign.Right);
             ui.Bar(new SKRect(t.Left + 12, y + 5, t.Right - 12, y + 9), value, value > 0.85f ? Bad : Theme.Accent);
-            y += 27;
+            y += 20;
         }
         Icons.Arrow(ui.Canvas, t.Left + 17, t.Bottom - 16, 11, Theme.Dim, up: false);
         ui.Text(StatsService.Rate(s.DownBytesPerSec), t.Left + 25, t.Bottom - 12, t.Width / 2 - 20, 10, Theme.Weight.Regular, Theme.Dim);

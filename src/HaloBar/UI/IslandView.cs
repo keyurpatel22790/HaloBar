@@ -655,19 +655,25 @@ internal sealed class IslandView
         using var b = new SKPathBuilder();
         if (!Notch || SlimNow)
         {
+            // Floating island: fully rounded, unchanged.
             b.AddRoundRect(new SKRoundRect(r, radius));
             return b.Detach();
         }
+        // Notch: hangs from the screen's top edge. Bleed the top a few px ABOVE the edge so the flat
+        // top line, the inward "ears" and the rim are clipped off by the screen edge — leaving a clean
+        // flush top with no visible rounded border, even if positioning is off by a pixel or two.
+        const float bleed = 8f;
+        var top = r.Top - bleed;
         var ear = Math.Min(10, r.Height / 3);
         var bottom = Math.Min(radius, r.Height - ear);
-        b.MoveTo(r.Left - ear, r.Top);
-        b.QuadTo(r.Left, r.Top, r.Left, r.Top + ear);
+        b.MoveTo(r.Left - ear, top);
+        b.QuadTo(r.Left, top, r.Left, top + ear);
         b.LineTo(r.Left, r.Bottom - bottom);
         b.QuadTo(r.Left, r.Bottom, r.Left + bottom, r.Bottom);
         b.LineTo(r.Right - bottom, r.Bottom);
         b.QuadTo(r.Right, r.Bottom, r.Right, r.Bottom - bottom);
-        b.LineTo(r.Right, r.Top + ear);
-        b.QuadTo(r.Right, r.Top, r.Right + ear, r.Top);
+        b.LineTo(r.Right, top + ear);
+        b.QuadTo(r.Right, top, r.Right + ear, top);
         b.Close();
         return b.Detach();
     }
@@ -895,16 +901,18 @@ internal sealed class IslandView
         var selectedX = x + step * tabs.IndexOf(_panel) + step / 2;
         if (_tabPill.Value < 0) _tabPill.Snap(selectedX);
         _tabPill.Target = selectedX;
+        // The selected tab sits on a soft rounded square that glides between icons.
         var pill = Ui.Square((float)_tabPill.Value, y, 12.5f);
-        _ui.Fill(pill, 8, _theme.Overlay(34));
+        _ui.Fill(pill, 9, _theme.Overlay(Design.Active));
         (string Title, float X)? tooltip = null;
         foreach (var panel in tabs)
         {
             var selected = panel == _panel;
             var cx = x + step / 2;
             var hit = new SKRect(x, y - 14, x + step, y + 14);
-            if (!selected && _ui.Hovering(hit)) _ui.Fill(Ui.Square(cx, y, 12.5f), 8, _theme.Overlay(14));
-            panel.Icon(_ui.Canvas, cx, y, 15, selected ? _theme.Text : _theme.Dim);
+            if (!selected && _ui.Hovering(hit)) _ui.Fill(Ui.Square(cx, y, 12.5f), 9, _theme.Overlay(Design.Hair));
+            // The open panel's icon takes the accent colour — the one clear "you are here" signal.
+            panel.Icon(_ui.Canvas, cx, y, 15, selected ? _theme.Accent : _theme.Dim);
             if (_ui.Hovering(hit)) tooltip = (panel.Title, cx);
             if (panel.Badge > 0)
             {
@@ -933,6 +941,9 @@ internal sealed class IslandView
             _ui.Hit(new SKRect(right - w - 6, y - 13, right + 6, y + 13), click);
             right -= w + 16;
         }
+
+        // A faint hairline sets the tab bar off from the panel's content below it.
+        _ui.Hairline(r.Left + Design.Edge, r.Right - Design.Edge, r.Top + 49, 10);
 
         var body = new SKRect(r.Left, r.Top + 50, r.Right, r.Bottom);
         try

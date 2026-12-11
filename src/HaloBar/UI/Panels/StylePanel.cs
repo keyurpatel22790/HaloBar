@@ -40,16 +40,17 @@ internal sealed class StylePanel(Hub hub) : Panel(hub)
         }
         Heading(ui, "Accent", hovered ?? Theme.AccentChoice.Name, x0, body.Top + 64);
 
-        ui.Text("Music card", x0, body.Top + 125, 90, 12, Theme.Weight.SemiBold);
+        ui.SectionLabel("Music card", x0, body.Top + 124);
         var x = x0 + 92;
-        x = ui.Chip(x, body.Top + 120, "Plain", () => Theme.Choose(albumCard: false), !Theme.AlbumCard).Right + 6;
+        x = ui.Chip(x, body.Top + 120, "Plain", () => Theme.Choose(albumCard: false), !Theme.AlbumCard).Right + Design.GapSm;
         ui.Chip(x, body.Top + 120, "Album colours", () => Theme.Choose(albumCard: true), Theme.AlbumCard);
     }
 
     private void Heading(Ui ui, string title, string value, float x, float baseline)
     {
-        ui.Text(title, x, baseline, 90, 12, Theme.Weight.SemiBold);
-        ui.Text("·  " + value, x + ui.Measure(title, 12, Theme.Weight.SemiBold) + 8, baseline, 260, 12, Theme.Weight.Regular, Theme.Dim);
+        ui.SectionLabel(title, x, baseline);
+        var w = ui.Measure(title.ToUpper(System.Globalization.CultureInfo.CurrentCulture), Design.Caption, Theme.Weight.SemiBold) + 10;
+        ui.Text(value, x + w, baseline, 280, Design.Caption, Theme.Weight.Regular, Theme.Dim);
     }
 
     private void SurfaceSwatch(Ui ui, SurfaceLook look, float cx, float cy, float radius)

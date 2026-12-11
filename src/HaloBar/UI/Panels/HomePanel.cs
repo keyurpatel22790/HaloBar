@@ -101,11 +101,14 @@ internal sealed class HomePanel : Panel
         }
         if (_page >= pages.Count) Turn(pages.Count - 1, pages.Count);
 
-        const float gap = 10, side = 18;
+        // Even margins on every side, WITHOUT shrinking the tiles: the side margin used to be far
+        // larger than the top/bottom, so bring the sides in rather than pushing top/bottom out (which
+        // would make the tiles too short for their content). Dots sit in the lower margin.
+        const float gap = 10, side = 12;
         var dots = pages.Count > 1;
         var slotW = (body.Width - side * 2 - gap * (SlotsPerPage - 1)) / SlotsPerPage;
-        var top = body.Top + 4;
-        var bottom = body.Bottom - (dots ? 15 : 10);
+        var top = body.Top + 8;
+        var bottom = body.Bottom - (dots ? 18 : 8);
 
         ui.Canvas.Save();
         ui.Canvas.ClipRect(new SKRect(body.Left + 4, body.Top, body.Right - 4, body.Bottom));
@@ -136,9 +139,9 @@ internal sealed class HomePanel : Panel
 
     private void DrawTile(Ui ui, Tile tile, SKRect r)
     {
-        ui.Fill(r, 16, Theme.Overlay(14));
+        ui.Card(r);
         ui.Canvas.Save();
-        ui.Canvas.ClipRoundRect(new SKRoundRect(r, 16), SKClipOperation.Intersect, true);
+        ui.Canvas.ClipRoundRect(new SKRoundRect(r, Design.Card), SKClipOperation.Intersect, true);
         var saved = ui.Canvas.SaveCount;
         try
         {

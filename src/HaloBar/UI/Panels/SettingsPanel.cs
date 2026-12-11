@@ -477,7 +477,7 @@ internal sealed class SettingsPanel(Hub hub, Action applyLayout) : Panel(hub)
         var y = body.Top + 16 - (float)_scroll.Value;
         foreach (var (section, rows) in Sections())
         {
-            ui.Text(Lang.T(section).ToUpper(System.Globalization.CultureInfo.CurrentCulture), body.Left + 20, y, 200, 10.5f, Theme.Weight.SemiBold, Theme.Accent);
+            ui.SectionLabel(Lang.T(section), body.Left + 20, y);
             y += RowHeight * 0.8f;
             foreach (var row in rows)
             {

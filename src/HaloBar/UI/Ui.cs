@@ -433,10 +433,45 @@ internal sealed class Ui(Theme theme, Action<TextField> focus, Func<TextField?> 
         Hit(r, () => focus(field));
     }
 
+    /// <summary>A section label: a short word in the accent colour, uppercased, over a group of rows.</summary>
+    public void SectionLabel(string text, float x, float baseline, SKColor? color = null) =>
+        Text(text.ToUpper(System.Globalization.CultureInfo.CurrentCulture), x, baseline, 280, Design.Caption,
+            Theme.Weight.SemiBold, color ?? Theme.Accent);
+
+    /// <summary>
+    /// A standard card surface: a soft rounded fill, a touch brighter with a hairline rim on hover.
+    /// Returns the rect so callers can lay content inside it.
+    /// </summary>
+    public SKRect Card(SKRect r, bool hover = false, float radius = Design.Card)
+    {
+        var over = hover || Hovering(r);
+        // Dark-mode elevation (per the design books): a slightly lighter glass fill plus a soft top
+        // highlight makes the card read as "lifted", instead of a drop shadow (which barely shows on
+        // dark glass). The highlight is clipped to the card so only its top corners round.
+        Fill(r, radius, Theme.Overlay(over ? Design.CardHover : Design.CardFill));
+        Canvas.Save();
+        Canvas.ClipRoundRect(new SKRoundRect(r, radius), SKClipOperation.Intersect, true);
+        using (var hi = new SKPaint { IsAntialias = true, Shader = SKShader.CreateLinearGradient(
+                   new SKPoint(r.MidX, r.Top), new SKPoint(r.MidX, r.Top + 14),
+                   [Theme.Overlay(over ? (byte)30 : Design.CardLift), Theme.Overlay(0)], SKShaderTileMode.Clamp) })
+            Canvas.DrawRect(new SKRect(r.Left, r.Top, r.Right, r.Top + 14), hi);
+        Canvas.Restore();
+        if (over)
+        {
+            using var rim = new SKPaint { Color = Theme.Overlay(16), IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1 };
+            Canvas.DrawRoundRect(new SKRect(r.Left + 0.5f, r.Top + 0.5f, r.Right - 0.5f, r.Bottom - 0.5f), radius, radius, rim);
+        }
+        return r;
+    }
+
+    /// <summary>A faint hairline across <paramref name="left"/>–<paramref name="right"/>, to set chrome off from content.</summary>
+    public void Hairline(float left, float right, float y, byte alpha = 11) =>
+        Fill(new SKRect(left, y - 0.5f, right, y + 0.5f), 0.5f, Theme.Overlay(alpha));
+
     public void Empty(SKRect body, string headline, string hint)
     {
-        Text(headline, body.MidX, body.MidY - 4, body.Width - 40, 15, Theme.Weight.SemiBold, Theme.Dim, SKTextAlign.Center);
-        Text(hint, body.MidX, body.MidY + 18, body.Width - 40, 12, Theme.Weight.Regular, Theme.Faint, SKTextAlign.Center);
+        Text(headline, body.MidX, body.MidY - 6, body.Width - 40, Design.Display, Theme.Weight.SemiBold, Theme.Dim, SKTextAlign.Center);
+        Text(hint, body.MidX, body.MidY + 18, body.Width - 40, Design.Label, Theme.Weight.Regular, Theme.Faint, SKTextAlign.Center);
     }
 
     public static SKRect Square(float cx, float cy, float half) => new(cx - half, cy - half, cx + half, cy + half);
